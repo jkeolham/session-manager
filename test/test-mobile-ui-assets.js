@@ -50,6 +50,8 @@ function run() {
   assert(html.includes('changelog-modal'), 'index.html must include changelog-modal');
   assert(html.includes('slash-action-menu'), 'index.html must include slash-action-menu');
   assert(html.includes('slash-menu-list'), 'index.html must include slash-menu-list');
+  assert(html.includes('scroll-bottom-badge'), 'index.html must include scroll-bottom-badge');
+  assert(html.includes('msg-action-rewind'), 'index.html must include msg-action-rewind');
 
   const css = fs.readFileSync(cssPath, 'utf8');
   assert(css.includes('--safe-area-inset') || css.includes('env(safe-area-inset'), 'mobile.css should handle safe area');
@@ -99,6 +101,7 @@ function run() {
   assert(css.includes('modal-sheet'), 'mobile.css should style modal-sheet');
   assert(css.includes('slash-action-menu'), 'mobile.css should style slash-action-menu');
   assert(css.includes('slash-menu-item'), 'mobile.css should style slash-menu-item');
+  assert(css.includes('scroll-bottom-badge'), 'mobile.css should style scroll-bottom-badge');
 
   const js = fs.readFileSync(jsPath, 'utf8');
   assert(js.includes('renderQuestionCardHtml'), 'mobile.js should include renderQuestionCardHtml');
@@ -107,6 +110,9 @@ function run() {
   assert(js.includes('initSlashActionMenu'), 'mobile.js should include initSlashActionMenu');
   assert(js.includes('SLASH_ACTIONS'), 'mobile.js should include SLASH_ACTIONS');
   assert(js.includes('getSlashTriggerInfo'), 'mobile.js should include getSlashTriggerInfo');
+  assert(js.includes('unreadMessagesCount'), 'mobile.js should include unreadMessagesCount');
+  assert(js.includes('promptNewConversationTitle'), 'mobile.js should include promptNewConversationTitle');
+  assert(js.includes('pendingInitialTitle'), 'mobile.js should include pendingInitialTitle');
   assert(js.includes('loadChangelogData'), 'mobile.js should include loadChangelogData');
   assert(js.includes('initSessionActionMenu'), 'mobile.js should include initSessionActionMenu');
   assert(js.includes('openSessionActionMenu'), 'mobile.js should include openSessionActionMenu');

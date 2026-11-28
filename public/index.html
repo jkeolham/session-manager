@@ -18,7 +18,7 @@
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png?v=20261020_v20">
   <link rel="apple-touch-icon" href="/icons/icon-192.png?v=20261020_v20">
   <link rel="stylesheet" href="/vendor/katex/katex.min.css">
-  <link rel="stylesheet" href="/mobile.css?v=20261127_v45">
+  <link rel="stylesheet" href="/mobile.css?v=20261129_v46">
 </head>
 <body>
   <div id="app">
@@ -243,6 +243,7 @@
         <line x1="12" y1="5" x2="12" y2="19"></line>
         <polyline points="19 12 12 19 5 12"></polyline>
       </svg>
+      <span id="scroll-bottom-badge" class="scroll-bottom-badge hidden">0</span>
     </button>
 
     <!-- Bottom Composer -->
@@ -652,6 +653,13 @@
     <!-- Message Bubble Context / Action Menu (Long-press & Reply) -->
     <div id="message-context-backdrop" class="message-context-backdrop hidden"></div>
     <div id="message-context-menu" class="message-context-menu hidden" role="menu" aria-hidden="true">
+      <button type="button" class="msg-action-item" data-action="rewind" id="msg-action-rewind" role="menuitem">
+        <svg class="action-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="1 4 1 10 7 10"></polyline>
+          <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path>
+        </svg>
+        <span>편집 후 재전송 (Rewind)</span>
+      </button>
       <button type="button" class="msg-action-item" data-action="reply" role="menuitem">
         <svg class="action-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
           <polyline points="9 17 4 12 9 7"></polyline>
@@ -689,6 +697,6 @@
   <script src="/vendor/purify.min.js"></script>
   <script src="/vendor/katex/katex.min.js"></script>
   <script src="/marked.umd.js"></script>
-  <script src="/mobile.js?v=20261127_v56"></script>
+  <script src="/mobile.js?v=20261129_v57"></script>
 </body>
 </html>

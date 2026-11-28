@@ -17,6 +17,9 @@
   const composerInput = document.getElementById('composer-input');
   const btnSend = document.getElementById('btn-send');
   const btnScrollBottom = document.getElementById('btn-scroll-bottom');
+  const scrollBottomBadge = document.getElementById('scroll-bottom-badge');
+  let unreadMessagesCount = 0;
+  let pendingInitialTitle = null;
   const filePicker = document.getElementById('file-picker');
   const btnAttach = document.getElementById('btn-attach');
   const btnToggleQuickChips = document.getElementById('btn-toggle-quick-chips');
@@ -33,6 +36,7 @@
   // Message Bubble Context Menu Elements (Long-press & Reply)
   const messageContextMenu = document.getElementById('message-context-menu');
   const messageContextBackdrop = document.getElementById('message-context-backdrop');
+  const msgActionRewind = document.getElementById('msg-action-rewind');
   const msgActionReview = document.getElementById('msg-action-review');
   const msgActionSpeakText = document.getElementById('msg-action-speak-text');
   let activeContextMenuTurn = null;
@@ -446,6 +450,22 @@
   function scrollToBottom(force = false) {
     if (force || isAutoScroll) {
       chatContainer.scrollTop = chatContainer.scrollHeight;
+      unreadMessagesCount = 0;
+      if (scrollBottomBadge) scrollBottomBadge.classList.add('hidden');
+    } else {
+      unreadMessagesCount++;
+      updateScrollBadge();
+    }
+  }
+
+  function updateScrollBadge() {
+    if (!scrollBottomBadge) return;
+    if (unreadMessagesCount > 0) {
+      scrollBottomBadge.textContent = unreadMessagesCount > 99 ? '99+' : String(unreadMessagesCount);
+      scrollBottomBadge.classList.remove('hidden');
+      if (btnScrollBottom) btnScrollBottom.classList.add('visible');
+    } else {
+      scrollBottomBadge.classList.add('hidden');
     }
   }
 
@@ -741,6 +761,11 @@
       msgActionReview.style.display = (turn.role === 'assistant' && hasWork) ? 'flex' : 'none';
     }
 
+    const textContent = (turn.content || turn.text || '').trim();
+    if (msgActionRewind) {
+      msgActionRewind.style.display = textContent ? 'flex' : 'none';
+    }
+
     if (msgActionSpeakText) {
       msgActionSpeakText.textContent = isSpeaking ? '음성 중지' : '음성으로 듣기';
     }
@@ -797,7 +822,19 @@
         closeMessageContextMenu();
         if (!turn) return;
 
-        if (action === 'reply') {
+        if (action === 'rewind') {
+          const text = (turn.content || turn.text || '').trim();
+          if (text) {
+            composerInput.value = text;
+            composerInput.style.height = 'auto';
+            composerInput.style.height = `${Math.min(composerInput.scrollHeight, 160)}px`;
+            updateSendButtonState();
+            composerInput.focus();
+            composerInput.setSelectionRange(text.length, text.length);
+            scrollToBottom(true);
+            showToast('프롬프트를 입력창에 불러왔습니다.');
+          }
+        } else if (action === 'reply') {
           startReply(turn);
         } else if (action === 'copy') {
           const text = (turn.content || turn.text || '').trim();
@@ -2562,15 +2599,27 @@
       await fetchSessions();
 
       if (cid) {
+        const customTitle = pendingInitialTitle || text.trim().slice(0, 40);
         const newSessionObj = {
           cid: cid,
           name: `rc_${cid.slice(0, 8)}`,
-          title: text.trim().slice(0, 40),
+          title: customTitle,
           status: 'running',
           type: 'daemon'
         };
         selectSession(newSessionObj);
         closeDrawer();
+
+        if (pendingInitialTitle) {
+          const titleToSet = pendingInitialTitle;
+          pendingInitialTitle = null;
+          fetch('/api/rename', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ cid, title: titleToSet })
+          }).then(() => fetchSessions()).catch(e => console.warn('Pre-rename failed:', e));
+        }
+
         showToast('새 대화가 시작되었습니다.');
       } else {
         closeDrawer();
@@ -5247,6 +5296,20 @@
       icon: '🧹',
       badge: 'View',
       snippet: '/clear'
+    },
+    {
+      cmd: '/rename',
+      label: '세션 이름 변경',
+      desc: '현재 세션 또는 새 대화의 제목을 설정 및 변경',
+      icon: '✏️',
+      badge: 'Action',
+      action: () => {
+        if (currentSession) {
+          renameSession(currentSession, null);
+        } else {
+          promptNewConversationTitle();
+        }
+      }
     }
   ];
 
@@ -5455,11 +5518,26 @@
   initChangelogModal();
   initSlashActionMenu();
 
+  function promptNewConversationTitle() {
+    const title = prompt('시작할 새 대화의 제목을 미리 입력하세요:', pendingInitialTitle || '');
+    if (title && title.trim()) {
+      pendingInitialTitle = title.trim();
+      const currentTitleEl = document.getElementById('current-session-title');
+      if (currentTitleEl) {
+        currentTitleEl.textContent = `📝 ${pendingInitialTitle}`;
+      }
+      showToast(`새 대화 제목이 "${pendingInitialTitle}"(으)로 예약되었습니다.`);
+    }
+  }
+
   const currentSessionTitleEl = document.getElementById('current-session-title');
   if (currentSessionTitleEl) {
     currentSessionTitleEl.addEventListener('click', () => {
-      if (!currentSession) return;
-      renameSession(currentSession, null);
+      if (currentSession) {
+        renameSession(currentSession, null);
+      } else {
+        promptNewConversationTitle();
+      }
     });
     currentSessionTitleEl.style.cursor = 'pointer';
     currentSessionTitleEl.title = '클릭하여 세션 이름 변경';
