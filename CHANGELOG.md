@@ -1,5 +1,17 @@
 # Session Manager Changelog
 
+## [v1.3.57] - 2026-12-01
+### ⚡ 긴급 핫픽스: 모델 선택 바텀시트 숨김 및 닫기 버그 해결
+- **모델 선택 바텀시트 기본 숨김 속성 (`visibility: hidden; pointer-events: none;`) 강화**:
+  - 모바일 브라우저/PWA에서 페이지 로드 시 `transform: translateY(100%)`만으로는 시트가 화면 하단에 고착 노출되던 문제 원천 해결
+  - `usage-modal-sheet`, `automations-modal-sheet`, `auto-log-sheet` 등 전체 바텀시트에 동일 방어 적용
+- **백드롭(Backdrop) 인터랙션 정상화**:
+  - `.modal-backdrop.visible` 스타일 추가 및 `z-index: 995` 지정으로 배경 터치 시 `closeModelPicker()`가 즉각 작동하도록 수정
+- **상단 헤더 닫기 버튼 (`✕`) 신설**:
+  - 모바일 사용자가 언제든지 명시적으로 모달을 닫을 수 있도록 `#btn-close-model-picker` 버튼 탑재
+- **Reasoning Effort 5단계 전면 풀 너비 (100% Flex) 레이아웃 개편**:
+  - 가로 스크롤 및 우측 잘림 현상 방지를 위해 타이틀을 상단에 배치하고, 5개 버튼(`Low`/`Mid`/`High`/`XHigh`/`Max`)을 균등 분할(`flex: 1`)하여 모바일에서 한눈에 100% 보이도록 개선
+
 ## [v1.3.56] - 2026-12-01
 ### ⚡ 기준 agy 버전: v1.5.20
 - **Reasoning Effort 5단계 확장 (Low / Mid / High / XHigh / Max)**:

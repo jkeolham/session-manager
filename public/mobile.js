@@ -52,6 +52,7 @@
 
   // Model Picker Elements
   const btnModelPicker = document.getElementById('btn-model-picker');
+  const btnCloseModelPicker = document.getElementById('btn-close-model-picker');
   const modelPickerName = document.getElementById('model-picker-name');
   const modelPickerSheet = document.getElementById('model-picker-sheet');
   const modelPickerBackdrop = document.getElementById('model-picker-backdrop');
@@ -4141,13 +4142,25 @@
   function openModelPicker() {
     updateEffortControlUI();
     renderModelList();
-    if (modelPickerSheet) modelPickerSheet.classList.add('visible');
-    if (modelPickerBackdrop) modelPickerBackdrop.classList.add('visible');
+    if (modelPickerSheet) {
+      modelPickerSheet.classList.add('visible');
+      modelPickerSheet.classList.add('open');
+    }
+    if (modelPickerBackdrop) {
+      modelPickerBackdrop.classList.add('visible');
+      modelPickerBackdrop.classList.add('open');
+    }
   }
 
   function closeModelPicker() {
-    if (modelPickerSheet) modelPickerSheet.classList.remove('visible');
-    if (modelPickerBackdrop) modelPickerBackdrop.classList.remove('visible');
+    if (modelPickerSheet) {
+      modelPickerSheet.classList.remove('visible');
+      modelPickerSheet.classList.remove('open');
+    }
+    if (modelPickerBackdrop) {
+      modelPickerBackdrop.classList.remove('visible');
+      modelPickerBackdrop.classList.remove('open');
+    }
   }
 
   function renderModelList() {
@@ -4398,6 +4411,9 @@
     if (btnModelPicker) {
       btnModelPicker.addEventListener('click', openModelPicker);
     }
+    if (btnCloseModelPicker) {
+      btnCloseModelPicker.addEventListener('click', closeModelPicker);
+    }
     if (modelPickerBackdrop) {
       modelPickerBackdrop.addEventListener('click', closeModelPicker);
     }
@@ -4431,14 +4447,26 @@
 
   function openUsageModal() {
     closeModelPicker();
-    if (usageModalSheet) usageModalSheet.classList.add('visible');
-    if (usageModalBackdrop) usageModalBackdrop.classList.add('visible');
+    if (usageModalSheet) {
+      usageModalSheet.classList.add('visible');
+      usageModalSheet.classList.add('open');
+    }
+    if (usageModalBackdrop) {
+      usageModalBackdrop.classList.add('visible');
+      usageModalBackdrop.classList.add('open');
+    }
     loadUsageData();
   }
 
   function closeUsageModal() {
-    if (usageModalSheet) usageModalSheet.classList.remove('visible');
-    if (usageModalBackdrop) usageModalBackdrop.classList.remove('visible');
+    if (usageModalSheet) {
+      usageModalSheet.classList.remove('visible');
+      usageModalSheet.classList.remove('open');
+    }
+    if (usageModalBackdrop) {
+      usageModalBackdrop.classList.remove('visible');
+      usageModalBackdrop.classList.remove('open');
+    }
   }
 
   async function loadUsageData() {
@@ -4863,27 +4891,51 @@
 
   function openAutomationsModal() {
     closeDrawer();
-    if (automationsModalSheet) automationsModalSheet.classList.add('visible');
-    if (automationsModalBackdrop) automationsModalBackdrop.classList.add('visible');
+    if (automationsModalSheet) {
+      automationsModalSheet.classList.add('visible');
+      automationsModalSheet.classList.add('open');
+    }
+    if (automationsModalBackdrop) {
+      automationsModalBackdrop.classList.add('visible');
+      automationsModalBackdrop.classList.add('open');
+    }
     loadAutomationsData();
   }
 
   function closeAutomationsModal() {
-    if (automationsModalSheet) automationsModalSheet.classList.remove('visible');
-    if (automationsModalBackdrop) automationsModalBackdrop.classList.remove('visible');
+    if (automationsModalSheet) {
+      automationsModalSheet.classList.remove('visible');
+      automationsModalSheet.classList.remove('open');
+    }
+    if (automationsModalBackdrop) {
+      automationsModalBackdrop.classList.remove('visible');
+      automationsModalBackdrop.classList.remove('open');
+    }
   }
 
   function openAutoLogModal(title, subtitle, content) {
     if (autoLogTitle) autoLogTitle.textContent = title;
     if (autoLogSubtitle) autoLogSubtitle.textContent = subtitle;
     if (autoLogBody) autoLogBody.textContent = content || '(로그 내용이 없습니다)';
-    if (autoLogSheet) autoLogSheet.classList.add('visible');
-    if (autoLogBackdrop) autoLogBackdrop.classList.add('visible');
+    if (autoLogSheet) {
+      autoLogSheet.classList.add('visible');
+      autoLogSheet.classList.add('open');
+    }
+    if (autoLogBackdrop) {
+      autoLogBackdrop.classList.add('visible');
+      autoLogBackdrop.classList.add('open');
+    }
   }
 
   function closeAutoLogModal() {
-    if (autoLogSheet) autoLogSheet.classList.remove('visible');
-    if (autoLogBackdrop) autoLogBackdrop.classList.remove('visible');
+    if (autoLogSheet) {
+      autoLogSheet.classList.remove('visible');
+      autoLogSheet.classList.remove('open');
+    }
+    if (autoLogBackdrop) {
+      autoLogBackdrop.classList.remove('visible');
+      autoLogBackdrop.classList.remove('open');
+    }
   }
 
   async function loadAutomationsData() {

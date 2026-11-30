@@ -3890,9 +3890,23 @@ details.work-process-block[open] .claude-pill-arrow {
   transition: opacity 0.25s ease;
 }
 
-.modal-backdrop.open {
+.modal-backdrop.open,
+.modal-backdrop.visible {
   opacity: 1;
   pointer-events: auto;
+}
+
+#model-picker-backdrop.modal-backdrop,
+#automations-modal-backdrop.modal-backdrop {
+  z-index: 995;
+}
+
+#usage-modal-backdrop.modal-backdrop {
+  z-index: 1005;
+}
+
+#auto-log-backdrop.modal-backdrop {
+  z-index: 1045;
 }
 
 .review-modal {
@@ -4257,10 +4271,16 @@ details.work-process-block[open] .claude-pill-arrow {
   transform: translateY(100%);
   transition: transform 0.28s cubic-bezier(0.1, 0.9, 0.2, 1);
   box-sizing: border-box;
+  visibility: hidden;
+  pointer-events: none;
+  padding-bottom: var(--safe-area-inset-bottom, 0px);
 }
 
-.model-picker-sheet.visible {
+.model-picker-sheet.visible,
+.model-picker-sheet.open {
   transform: translateY(0);
+  visibility: visible;
+  pointer-events: auto;
 }
 
 .sheet-drag-handle {
@@ -4275,6 +4295,9 @@ details.work-process-block[open] .claude-pill-arrow {
 .model-sheet-header {
   padding: 12px 18px 8px 18px;
   flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
 }
 
 .model-sheet-title {
@@ -4518,41 +4541,41 @@ details.work-process-block[open] .claude-pill-arrow {
 /* --- Reasoning Effort Segmented Control --- */
 .effort-control-bar {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 6px 14px 10px 14px;
+  flex-direction: column;
+  align-items: stretch;
+  padding: 8px 14px 10px 14px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.07);
   margin-bottom: 6px;
   flex-shrink: 0;
-  gap: 8px;
-  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .effort-control-title {
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 500;
   color: #9aa0a6;
-  white-space: nowrap;
 }
 
 .effort-segmented-control {
-  display: inline-flex;
+  display: flex;
+  width: 100%;
   background: rgba(0, 0, 0, 0.35);
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 8px;
   padding: 2px;
   gap: 2px;
-  overflow-x: auto;
-  max-width: 100%;
+  box-sizing: border-box;
 }
 
 .effort-btn {
+  flex: 1;
   border: none;
   background: transparent;
   color: #9aa0a6;
   font-size: 12px;
   font-weight: 500;
-  padding: 4px 8px;
+  padding: 6px 2px;
+  text-align: center;
   border-radius: 6px;
   cursor: pointer;
   transition: all 0.15s ease;
@@ -4592,10 +4615,16 @@ details.work-process-block[open] .claude-pill-arrow {
   transform: translateY(100%);
   transition: transform 0.28s cubic-bezier(0.1, 0.9, 0.2, 1);
   box-sizing: border-box;
+  visibility: hidden;
+  pointer-events: none;
+  padding-bottom: var(--safe-area-inset-bottom, 0px);
 }
 
-.usage-modal-sheet.visible {
+.usage-modal-sheet.visible,
+.usage-modal-sheet.open {
   transform: translateY(0);
+  visibility: visible;
+  pointer-events: auto;
 }
 
 .usage-sheet-header {
@@ -4798,10 +4827,16 @@ details.work-process-block[open] .claude-pill-arrow {
   transform: translateY(100%);
   transition: transform 0.28s cubic-bezier(0.1, 0.9, 0.2, 1);
   box-sizing: border-box;
+  visibility: hidden;
+  pointer-events: none;
+  padding-bottom: var(--safe-area-inset-bottom, 0px);
 }
 
-.automations-modal-sheet.visible {
+.automations-modal-sheet.visible,
+.automations-modal-sheet.open {
   transform: translateY(0);
+  visibility: visible;
+  pointer-events: auto;
 }
 
 .automations-sheet-header {
@@ -5021,10 +5056,16 @@ details.work-process-block[open] .claude-pill-arrow {
   transform: translateY(100%);
   transition: transform 0.25s cubic-bezier(0.1, 0.9, 0.2, 1);
   box-sizing: border-box;
+  visibility: hidden;
+  pointer-events: none;
+  padding-bottom: var(--safe-area-inset-bottom, 0px);
 }
 
-.auto-log-sheet.visible {
+.auto-log-sheet.visible,
+.auto-log-sheet.open {
   transform: translateY(0);
+  visibility: visible;
+  pointer-events: auto;
 }
 
 .auto-log-header {
