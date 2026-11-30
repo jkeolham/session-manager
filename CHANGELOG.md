@@ -1,5 +1,18 @@
 # Session Manager Changelog
 
+## [v1.3.56] - 2026-12-01
+### ⚡ 기준 agy 버전: v1.5.20
+- **Reasoning Effort 5단계 확장 (Low / Mid / High / XHigh / Max)**:
+  - `agy v1.5.20`의 커스텀 모델 및 추론 레벨 확장 지원 동기화
+  - 모바일 바텀시트 모델 피커 내에 `XHigh` 및 `Max` 버튼 추가 (총 5단계 세그먼트 컨트롤)
+  - 모바일 화면 폭에 최적화된 패딩 및 가로 스크롤 레이아웃 적용
+  - 메시지 전송 페이로드에 `xhigh` / `max` 추론 레벨 정상 전달
+- **슬래시 커맨드 `/config` (환경설정 & 서브페이지 가이드) 추가**:
+  - `agy v1.5.20`의 그룹형 설정(`Editor Mode`, `Voice`) 서브페이지 탐색 UX 동기화
+  - 모바일 컴포저 자동완성에 `/config` 등록 및 빠른 입력 지원
+- **미존재 세션(Unknown Conversation ID) 예외 방어 강화**:
+  - `agy v1.5.20`의 headless 세션 존재하지 않는 conversation ID 즉시 오류 반환 동작에 맞춰, 클라이언트 전송 시 `conversation "<id>" not found` 에러 감지 시 세션 목록 자동 새로고침 및 사용자 안내 제공
+
 ## [v1.3.55] - 2026-11-29
 ### ⚡ 기준 agy 버전: v1.5.19
 - **메시지 컨텍스트 메뉴 내 [✏️ 편집 후 재전송 (Rewind & Resend)] 탑재**:

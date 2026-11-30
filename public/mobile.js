@@ -2799,7 +2799,12 @@
         throw new Error(errData.error || `HTTP ${res.status}`);
       }
     } catch (err) {
-      alert(`전송 실패: ${err.message}`);
+      if (err.message && (err.message.includes('not found') || err.message.includes('No conversation'))) {
+        alert(`세션을 찾을 수 없습니다: ${err.message}\n세션 목록을 새로고침합니다.`);
+        fetchSessions();
+      } else {
+        alert(`전송 실패: ${err.message}`);
+      }
     } finally {
       isSending = false;
       composerInput.disabled = false;
@@ -4014,7 +4019,7 @@
   const MODEL_STORAGE_KEY = 'agy_selected_model_id';
   const EFFORT_STORAGE_KEY = 'agy_selected_effort';
 
-  let selectedEffort = localStorage.getItem(EFFORT_STORAGE_KEY) || 'high'; // 'low' | 'mid' | 'high'
+  let selectedEffort = localStorage.getItem(EFFORT_STORAGE_KEY) || 'high'; // 'low' | 'mid' | 'high' | 'xhigh' | 'max'
 
   let availableModels = [
     {
@@ -4076,6 +4081,8 @@
   function getEffortLabel(effort) {
     if (effort === 'low') return 'Low';
     if (effort === 'mid') return 'Mid';
+    if (effort === 'xhigh') return 'XHigh';
+    if (effort === 'max') return 'Max';
     return 'High';
   }
 
@@ -5296,6 +5303,14 @@
       icon: '🧹',
       badge: 'View',
       snippet: '/clear'
+    },
+    {
+      cmd: '/config',
+      label: '환경 설정 (Settings & Sub-pages)',
+      desc: '에디터 모드, 음성 등 중첩 설정 그룹 탐색 및 agy 환경설정',
+      icon: '⚙️',
+      badge: 'Config',
+      snippet: '/config'
     },
     {
       cmd: '/rename',

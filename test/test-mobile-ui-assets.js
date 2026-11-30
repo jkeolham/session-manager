@@ -52,6 +52,8 @@ function run() {
   assert(html.includes('slash-menu-list'), 'index.html must include slash-menu-list');
   assert(html.includes('scroll-bottom-badge'), 'index.html must include scroll-bottom-badge');
   assert(html.includes('msg-action-rewind'), 'index.html must include msg-action-rewind');
+  assert(html.includes('data-effort="xhigh"'), 'index.html must include xhigh effort button');
+  assert(html.includes('data-effort="max"'), 'index.html must include max effort button');
 
   const css = fs.readFileSync(cssPath, 'utf8');
   assert(css.includes('--safe-area-inset') || css.includes('env(safe-area-inset'), 'mobile.css should handle safe area');
@@ -160,6 +162,9 @@ function run() {
   assert(js.includes('copyToClipboard'), 'mobile.js should include copyToClipboard helper');
   assert(js.includes('copyCodeBlock'), 'mobile.js should include copyCodeBlock handler');
   assert(js.includes('triggerFileDownload'), 'mobile.js should include triggerFileDownload handler');
+  assert(js.includes("cmd: '/config'"), 'mobile.js should include /config slash action');
+  assert(js.includes("'XHigh'"), 'mobile.js should map XHigh effort label');
+  assert(js.includes("'Max'"), 'mobile.js should map Max effort label');
 
   // PWA checks
   const manifestPath = path.join(__dirname, '../public/manifest.json');

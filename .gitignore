@@ -7,3 +7,4 @@ uploads/
 bridge/data/
 data/
 __pycache__/
+.agy_*
