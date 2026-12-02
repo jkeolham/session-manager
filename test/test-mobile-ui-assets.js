@@ -105,6 +105,8 @@ function run() {
   assert(css.includes('slash-action-menu'), 'mobile.css should style slash-action-menu');
   assert(css.includes('slash-menu-item'), 'mobile.css should style slash-menu-item');
   assert(css.includes('modal-backdrop.visible'), 'mobile.css should handle modal-backdrop.visible');
+  assert(css.includes('conv-link-chip'), 'mobile.css should style conv-link-chip');
+  assert(css.includes('diff-clean-copy-btn'), 'mobile.css should style diff-clean-copy-btn');
   assert(css.includes('scroll-bottom-badge'), 'mobile.css should style scroll-bottom-badge');
 
   const js = fs.readFileSync(jsPath, 'utf8');
@@ -168,6 +170,9 @@ function run() {
   assert(js.includes("'XHigh'"), 'mobile.js should map XHigh effort label');
   assert(js.includes("'Max'"), 'mobile.js should map Max effort label');
   assert(js.includes('btnCloseModelPicker'), 'mobile.js should bind btnCloseModelPicker');
+  assert(js.includes('finalizeVoiceStop'), 'mobile.js should include finalizeVoiceStop to prevent dictation cutoff');
+  assert(js.includes('extractCleanCodeFromDiff'), 'mobile.js should include extractCleanCodeFromDiff');
+  assert(js.includes('conv-link-chip'), 'mobile.js should render conversation:// links as conv-link-chip');
 
   // PWA checks
   const manifestPath = path.join(__dirname, '../public/manifest.json');

@@ -3990,6 +3990,15 @@ details.work-process-block[open] .claude-pill-arrow {
   word-break: break-all;
 }
 
+.diff-stat-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
 .diff-stat-badge {
   display: inline-block;
   padding: 4px 10px;
@@ -3998,8 +4007,52 @@ details.work-process-block[open] .claude-pill-arrow {
   border-radius: 6px;
   font-size: 12px;
   font-weight: 600;
-  margin-bottom: 14px;
   color: #38bdf8;
+}
+
+.diff-clean-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  border-radius: 6px;
+  color: #7dd3fc;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.diff-clean-copy-btn:hover,
+.diff-clean-copy-btn:active {
+  background: rgba(56, 189, 248, 0.25);
+  border-color: rgba(56, 189, 248, 0.6);
+}
+
+/* Conversation Link Chip (conversation:// links) */
+.conv-link-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  margin: 0 2px;
+  background: rgba(124, 172, 248, 0.14);
+  border: 1px solid rgba(124, 172, 248, 0.32);
+  border-radius: 6px;
+  color: #a8c7fa;
+  font-size: 0.9em;
+  font-weight: 500;
+  cursor: pointer;
+  vertical-align: baseline;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.conv-link-chip:hover,
+.conv-link-chip:active {
+  background: rgba(124, 172, 248, 0.25);
+  border-color: rgba(124, 172, 248, 0.6);
 }
 
 .diff-content-block {

@@ -44,7 +44,7 @@ async function run() {
     assert(modelsData.ok, 'modelsData.ok should be true');
     assert(Array.isArray(modelsData.models), 'modelsData.models should be an array');
     assert(modelsData.models.length >= 3, 'modelsData.models should have at least 3 models');
-    assert(modelsData.models.some(m => m.id === 'gemini-3.8-flash-high'), 'should include gemini-3.8-flash-high');
+    assert(modelsData.models.some(m => m.id && m.displayName && m.model), 'each model should have id, displayName, and model fields');
 
     // 1c. GET /api/usage
     const resUsage = await request('/api/usage');

@@ -137,6 +137,11 @@
             return `<a class="markdown-link file-preview-link" href="#" data-file-path="${escapeHtml(href)}"${title}><span class="file-icon">📄</span> ${text}</a>`;
           }
 
+          if (href.startsWith('conversation://')) {
+            const cid = href.slice('conversation://'.length);
+            return `<button type="button" class="conv-link-chip" data-conv-id="${escapeHtml(cid)}" title="클릭하여 세션 열기 또는 ID 복사">💬 ${text}</button>`;
+          }
+
           return `<a class="markdown-link" href="${escapeHtml(href)}"${title} target="_blank" rel="noopener">${text}</a>`;
         }
       }
@@ -333,6 +338,23 @@
     // 2-3. $ 기호 없이 본문에 노출된 일반 LaTeX 기호 치환 (\rightarrow 등)
     text = replaceLatexSymbols(text);
 
+    // 2-3.5. conversation:// 마크다운 링크 및 오토링크를 세션 배지 토큰으로 치환 (코드 블록은 이미 보호됨)
+    text = text.replace(/\[([^\]]+)\]\(conversation:\/\/([a-zA-Z0-9\-]+)\)/g, (m, label, cid) => {
+      const idx = mathTokens.length;
+      const shortId = cid.slice(0, 8);
+      const safeLabel = escapeHtml(label.trim());
+      const display = safeLabel.includes(shortId) ? safeLabel : `${safeLabel} (${escapeHtml(shortId)})`;
+      mathTokens.push(`<button type="button" class="conv-link-chip" data-conv-id="${escapeHtml(cid)}" title="클릭하여 세션 열기 또는 ID 복사">💬 ${display}</button>`);
+      return `%%MATH_TOKEN_${idx}%%`;
+    });
+    text = text.replace(/<conversation:\/\/([a-zA-Z0-9\-]+)>|(?<![a-zA-Z0-9_])conversation:\/\/([a-zA-Z0-9\-]+)/g, (m, cid1, cid2) => {
+      const cid = cid1 || cid2;
+      const idx = mathTokens.length;
+      const shortId = cid.slice(0, 8);
+      mathTokens.push(`<button type="button" class="conv-link-chip" data-conv-id="${escapeHtml(cid)}" title="클릭하여 세션 열기 또는 ID 복사">💬 ${escapeHtml(shortId)}</button>`);
+      return `%%MATH_TOKEN_${idx}%%`;
+    });
+
     // 2-4. 마크다운 파서 전에 코드 블록 복원 (함수형 콜백으로 $1, $& 등 특수 패턴 해석 방지)
     codeProtections.forEach((codeStr, idx) => {
       text = text.replace(`%%PROTECTED_CODE_${idx}%%`, () => codeStr);
@@ -378,7 +400,7 @@
             'mtext', 'mspace', 'munder', 'mover', 'munderover',
             'mpadded', 'mphantom', 'menclose'
           ],
-          ADD_ATTR: ['target', 'rel', 'display', 'xmlns', 'encoding', 'data-file-path']
+          ADD_ATTR: ['target', 'rel', 'display', 'xmlns', 'encoding', 'data-file-path', 'data-conv-id']
         });
       } catch (err) {
         console.warn('DOMPurify error, returning dirtyHtml:', err);
@@ -2648,6 +2670,10 @@
   }
 
   async function sendMessage() {
+    if (isRecording) {
+      stopVoiceRecording(true, true);
+      return;
+    }
     if (isSending) return;
     const rawText = composerInput.value.trim();
     const hasAttachments = pendingAttachments.length > 0;
@@ -3349,6 +3375,27 @@
 
   // --- Copy & Review Action Handlers ---
   chatHistory.addEventListener('click', async (e) => {
+    // -1. Conversation link chip (navigate to session or copy ID)
+    const convChip = e.target.closest('.conv-link-chip');
+    if (convChip) {
+      e.preventDefault();
+      e.stopPropagation();
+      const convId = convChip.getAttribute('data-conv-id') || '';
+      if (convId) {
+        const target = (typeof sessions !== 'undefined' && Array.isArray(sessions))
+          ? sessions.find(s => s.cid === convId || (s.cid && s.cid.startsWith(convId)))
+          : null;
+        if (target && typeof selectSession === 'function') {
+          selectSession(target);
+          showToast(`세션으로 이동: ${target.title || convId.slice(0, 8)}`);
+        } else {
+          await copyToClipboard(convId);
+          showToast(`세션 ID 복사됨: ${convId.slice(0, 8)}`);
+        }
+      }
+      return;
+    }
+
     // 0. Local file preview & download link
     const fileLink = e.target.closest('.file-preview-link') || (e.target.closest('a') && ((e.target.closest('a').getAttribute('href') || '').startsWith('file://') || (e.target.closest('a').getAttribute('data-file-path') || '')) ? e.target.closest('a') : null);
     if (fileLink) {
@@ -3644,6 +3691,32 @@
   const reviewWebLink = document.getElementById('btn-review-web-link');
   const btnCloseReview = document.getElementById('btn-close-review');
 
+  function extractCleanCodeFromDiff(diffText) {
+    if (!diffText) return '';
+    return diffText
+      .split('\n')
+      .filter(line => {
+        if (
+          line.startsWith('diff --git ') ||
+          line.startsWith('index ') ||
+          line.startsWith('--- ') ||
+          line.startsWith('+++ ') ||
+          line.startsWith('@@ ') ||
+          line.startsWith('new file mode ') ||
+          line.startsWith('deleted file mode ') ||
+          line.startsWith('\\ No newline at end of file')
+        ) {
+          return false;
+        }
+        // 삭제(-) 라인은 제외하여 적용 후 순수 코드만 추출
+        if (line.startsWith('-')) return false;
+        return true;
+      })
+      .map(line => (line.startsWith('+') || line.startsWith(' ')) ? line.slice(1) : line)
+      .join('\n')
+      .trim();
+  }
+
   function openReviewModal() {
     if (!reviewModal || !currentSession) return;
     reviewModal.classList.add('open');
@@ -3710,7 +3783,25 @@
         });
 
         if (reviewBody) {
-          reviewBody.innerHTML = `${statHtml}<div class="diff-content-block">${diffHtml}</div>`;
+          reviewBody.innerHTML = `
+            <div class="diff-stat-row">
+              ${statHtml}
+              <button type="button" id="btn-diff-clean-copy" class="diff-clean-copy-btn">📋 코드 복사 (마커 제외)</button>
+            </div>
+            <div class="diff-content-block">${diffHtml}</div>
+          `;
+          const btnCleanCopy = document.getElementById('btn-diff-clean-copy');
+          if (btnCleanCopy) {
+            btnCleanCopy.addEventListener('click', async () => {
+              const cleanCode = extractCleanCodeFromDiff(data.diff);
+              const ok = await copyToClipboard(cleanCode);
+              if (ok) {
+                btnCleanCopy.innerText = '✅ 복사됨';
+                showToast('diff 마커가 제거된 순수 코드가 복사되었습니다');
+                setTimeout(() => { btnCleanCopy.innerText = '📋 코드 복사 (마커 제외)'; }, 1800);
+              }
+            });
+          }
         }
       })
       .catch(err => {
@@ -4581,6 +4672,8 @@
   // --- Voice Recognition & Live Voice Mode (STT + TTS) ---
   let recognition = null;
   let isRecording = false;
+  let pendingVoiceAutoSend = false;
+  let voiceStopTimer = null;
   let recordingSeconds = 0;
   let recordingTimerInterval = null;
   let textBeforeRecording = '';
@@ -4723,8 +4816,14 @@
       };
 
       recognition.onend = () => {
+        if (voiceStopTimer) {
+          clearTimeout(voiceStopTimer);
+          voiceStopTimer = null;
+        }
         if (isRecording) {
           stopVoiceRecording(true);
+        } else {
+          finalizeVoiceStop();
         }
       };
 
@@ -4732,6 +4831,20 @@
     } catch (err) {
       console.error('음성 인식 시작 오류:', err);
       stopVoiceRecording(true);
+    }
+  }
+
+  function finalizeVoiceStop() {
+    if (voiceStopTimer) {
+      clearTimeout(voiceStopTimer);
+      voiceStopTimer = null;
+    }
+    recognition = null;
+    if (pendingVoiceAutoSend) {
+      pendingVoiceAutoSend = false;
+      if (composerInput && composerInput.value.trim()) {
+        sendMessage();
+      }
     }
   }
 
@@ -4743,22 +4856,33 @@
     if (voiceRecordingBar) voiceRecordingBar.style.display = 'none';
     if (btnVoice) btnVoice.classList.remove('recording');
 
-    if (recognition) {
-      try {
-        if (commitText) {
-          recognition.stop();
-        } else {
-          recognition.abort();
-        }
-      } catch (e) {}
-      recognition = null;
-    }
-
     if (!commitText) {
+      pendingVoiceAutoSend = false;
+      if (voiceStopTimer) {
+        clearTimeout(voiceStopTimer);
+        voiceStopTimer = null;
+      }
+      if (recognition) {
+        try { recognition.abort(); } catch (e) {}
+        recognition = null;
+      }
       composerInput.value = textBeforeRecording;
       composerInput.style.height = 'auto';
       composerInput.style.height = Math.min(composerInput.scrollHeight, 160) + 'px';
       updateSendButtonState();
+      return;
+    }
+
+    if (recognition) {
+      // recognition.stop() 이후 비동기로 도착하는 마지막 onresult(최종 단어)가 반영된 뒤 전송되도록 대기
+      pendingVoiceAutoSend = !!autoSend;
+      try {
+        recognition.stop();
+        if (voiceStopTimer) clearTimeout(voiceStopTimer);
+        voiceStopTimer = setTimeout(finalizeVoiceStop, 350);
+      } catch (e) {
+        finalizeVoiceStop();
+      }
     } else if (autoSend && composerInput.value.trim()) {
       sendMessage();
     }
