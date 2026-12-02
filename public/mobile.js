@@ -1236,6 +1236,9 @@
 
   async function selectSession(session) {
     if (!session) return;
+    if (isRecording) {
+      stopVoiceRecording(false);
+    }
     currentSession = session;
     localStorage.setItem('active_session', JSON.stringify(session));
 
@@ -4397,6 +4400,9 @@
   }
 
   function showWelcomeDashboard() {
+    if (isRecording) {
+      stopVoiceRecording(false);
+    }
     currentSession = null;
     localStorage.removeItem('active_session');
 
@@ -4773,6 +4779,10 @@
       recognition.interimResults = true;
       recognition.lang = 'ko-KR';
 
+      if (composerInput && composerInput.selectionStart !== composerInput.selectionEnd) {
+        const len = composerInput.value.length;
+        composerInput.setSelectionRange(len, len);
+      }
       textBeforeRecording = composerInput.value;
       let finalTranscript = '';
 
@@ -4805,12 +4815,15 @@
         composerInput.value = textBeforeRecording ? (textBeforeRecording + separator + currentSpoken) : currentSpoken;
         composerInput.style.height = 'auto';
         composerInput.style.height = Math.min(composerInput.scrollHeight, 160) + 'px';
+        composerInput.scrollTop = composerInput.scrollHeight;
         updateSendButtonState();
       };
 
       recognition.onerror = (event) => {
         if (event.error === 'not-allowed') {
-          alert('마이크 접근 권한이 거부되었습니다. 브라우저 설정에서 마이크를 허용해주세요.');
+          showToast('음성 인식 오류: 마이크 접근 권한이 거부되었습니다.');
+        } else if (event.error && event.error !== 'aborted' && event.error !== 'no-speech') {
+          showToast(`음성 인식 오류: ${event.error}`);
         }
         stopVoiceRecording(true);
       };

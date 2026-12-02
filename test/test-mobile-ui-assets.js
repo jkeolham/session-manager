@@ -173,6 +173,7 @@ function run() {
   assert(js.includes('finalizeVoiceStop'), 'mobile.js should include finalizeVoiceStop to prevent dictation cutoff');
   assert(js.includes('extractCleanCodeFromDiff'), 'mobile.js should include extractCleanCodeFromDiff');
   assert(js.includes('conv-link-chip'), 'mobile.js should render conversation:// links as conv-link-chip');
+  assert(js.includes('composerInput.scrollTop = composerInput.scrollHeight'), 'mobile.js should auto-scroll composer during voice dictation');
 
   // PWA checks
   const manifestPath = path.join(__dirname, '../public/manifest.json');

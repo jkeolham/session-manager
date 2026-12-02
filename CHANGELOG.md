@@ -1,5 +1,17 @@
 # Session Manager Changelog
 
+## [v1.3.59] - 2026-12-03
+### ⚡ 기준 agy 버전: v1.5.22 (Remote Control Web UI 음성 딕테이션 안정화 동기화)
+- **세션/화면 전환 시 마이크 자동 종료 (리소스 누수 방지)**:
+  - `agy v1.5.22`의 대화 전환 시 마이크 활성 고착 버그 수정 동기화
+  - `selectSession()` 및 `showWelcomeDashboard()` 진입 시 녹음 중(`isRecording`)이면 즉시 `stopVoiceRecording(false)`로 마이크를 안전 종료
+- **하이라이트 텍스트 보호 및 다중 줄 자동 스크롤**:
+  - `agy v1.5.22`의 선택 텍스트 덮어쓰기 및 스크롤 누락 수정 동기화
+  - 음성 녹음 시작 시 선택 영역이 있으면 커서를 끝으로 이동시켜 기존 텍스트를 보존
+  - 긴 여러 줄 음성 인식 결과 입력 시 `composerInput.scrollTop = composerInput.scrollHeight`로 자동 스크롤 유지
+- **비차단(Non-blocking) 음성 인식 오류 토스트 안내**:
+  - 마이크 캡처/권한 오류 시 화면을 막는 `alert` 대신 토스트 알림(`showToast`)으로 변경
+
 ## [v1.3.58] - 2026-12-02
 ### ⚡ 기준 agy 버전: v1.5.21 (UI/UX 개선사항 선제 동기화)
 - **음성 딕테이션(Voice Dictation) 마지막 단어 잘림 방지**:
