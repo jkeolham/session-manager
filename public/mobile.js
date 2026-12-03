@@ -3890,20 +3890,32 @@
           statHtml = `<div class="diff-stat-badge">📊 ${escapeHtml(data.stat.trim())}</div>`;
         }
 
-        // Colorize diff lines
+        // Colorize diff lines with incremental rendering (prevents UI freeze on large repos)
+        const DIFF_INITIAL_LIMIT = 200;
         const lines = data.diff.split('\n');
-        let diffHtml = '';
-        lines.forEach(line => {
-          if (line.startsWith('+') && !line.startsWith('+++')) {
-            diffHtml += `<span class="diff-line-add">${escapeHtml(line)}</span>`;
-          } else if (line.startsWith('-') && !line.startsWith('---')) {
-            diffHtml += `<span class="diff-line-del">${escapeHtml(line)}</span>`;
-          } else if (line.startsWith('diff --git') || line.startsWith('@@')) {
-            diffHtml += `<span class="diff-line-header">${escapeHtml(line)}</span>`;
-          } else {
-            diffHtml += `${escapeHtml(line)}\n`;
-          }
-        });
+        let renderedCount = Math.min(lines.length, DIFF_INITIAL_LIMIT);
+
+        function formatDiffLinesHtml(slice) {
+          let html = '';
+          slice.forEach(line => {
+            if (line.startsWith('+') && !line.startsWith('+++')) {
+              html += `<span class="diff-line-add">${escapeHtml(line)}</span>`;
+            } else if (line.startsWith('-') && !line.startsWith('---')) {
+              html += `<span class="diff-line-del">${escapeHtml(line)}</span>`;
+            } else if (line.startsWith('diff --git') || line.startsWith('@@')) {
+              html += `<span class="diff-line-header">${escapeHtml(line)}</span>`;
+            } else {
+              html += `${escapeHtml(line)}\n`;
+            }
+          });
+          return html;
+        }
+
+        const initialHtml = formatDiffLinesHtml(lines.slice(0, renderedCount));
+        const remaining = lines.length - renderedCount;
+        const showMoreHtml = remaining > 0
+          ? `<button type="button" id="btn-diff-show-more" class="diff-show-more-btn">더 보기 (${remaining.toLocaleString()}줄 남음)</button>`
+          : '';
 
         if (reviewBody) {
           reviewBody.innerHTML = `
@@ -3911,8 +3923,24 @@
               ${statHtml}
               <button type="button" id="btn-diff-clean-copy" class="diff-clean-copy-btn">📋 코드 복사 (마커 제외)</button>
             </div>
-            <div class="diff-content-block">${diffHtml}</div>
+            <div id="diff-content-block" class="diff-content-block">${initialHtml}</div>
+            ${showMoreHtml}
           `;
+          const btnShowMore = document.getElementById('btn-diff-show-more');
+          const diffContentBlock = document.getElementById('diff-content-block');
+          if (btnShowMore && diffContentBlock) {
+            btnShowMore.addEventListener('click', () => {
+              const nextLimit = Math.min(lines.length, renderedCount + 400);
+              diffContentBlock.insertAdjacentHTML('beforeend', formatDiffLinesHtml(lines.slice(renderedCount, nextLimit)));
+              renderedCount = nextLimit;
+              const left = lines.length - renderedCount;
+              if (left > 0) {
+                btnShowMore.innerText = `더 보기 (${left.toLocaleString()}줄 남음)`;
+              } else {
+                btnShowMore.remove();
+              }
+            });
+          }
           const btnCleanCopy = document.getElementById('btn-diff-clean-copy');
           if (btnCleanCopy) {
             btnCleanCopy.addEventListener('click', async () => {
@@ -4629,7 +4657,18 @@
     initQuickPrompts();
 
     if (btnModelPicker) {
-      btnModelPicker.addEventListener('click', openModelPicker);
+      // 터치 기기에서 컴포저 포커스 중 피커 탭 시 키보드 닫힘으로 인한 click 누락 방지
+      btnModelPicker.addEventListener('pointerdown', (e) => {
+        if (composerInput && document.activeElement === composerInput) {
+          e.preventDefault();
+        }
+      });
+      btnModelPicker.addEventListener('click', () => {
+        if (composerInput && document.activeElement === composerInput) {
+          composerInput.blur();
+        }
+        openModelPicker();
+      });
     }
     if (btnCloseModelPicker) {
       btnCloseModelPicker.addEventListener('click', closeModelPicker);

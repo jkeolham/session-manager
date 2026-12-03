@@ -2302,12 +2302,14 @@ details.work-process-block[open] .claude-pill-arrow {
   background: #2a2b2e;
   border: 1px solid rgba(255, 255, 255, 0.06);
   border-radius: 18px;
-  padding: 4px 10px;
+  min-height: 34px;
+  padding: 6px 12px;
   color: var(--text-primary);
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
   outline: none;
+  touch-action: manipulation;
   transition: background 0.15s, border-color 0.15s;
 }
 
@@ -4063,6 +4065,27 @@ details.work-process-block[open] .claude-pill-arrow {
   border-color: rgba(56, 189, 248, 0.6);
 }
 
+.diff-show-more-btn {
+  display: block;
+  width: 100%;
+  margin-top: 12px;
+  padding: 10px 14px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 8px;
+  color: #e3e3e3;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: center;
+  transition: background 0.15s;
+}
+
+.diff-show-more-btn:hover,
+.diff-show-more-btn:active {
+  background: rgba(255, 255, 255, 0.12);
+}
+
 /* Conversation Link Chip (conversation:// links) */
 .conv-link-chip {
   display: inline-flex;
@@ -4203,14 +4226,26 @@ details.work-process-block[open] .claude-pill-arrow {
 .file-viewer-body {
   flex: 1;
   overflow-y: auto;
+  overflow-x: hidden;
   padding: 16px;
   font-size: 14px;
   line-height: 1.6;
   color: var(--text-primary, #f0f6fc);
+  overflow-wrap: anywhere;
+  word-break: break-word;
   -webkit-overflow-scrolling: touch;
 }
 
+.file-viewer-body pre,
+.file-viewer-body code,
+.file-viewer-body a {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 .file-markdown-view {
+  overflow-wrap: anywhere;
   word-break: break-word;
 }
 

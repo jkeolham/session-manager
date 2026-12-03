@@ -1,5 +1,17 @@
 # Session Manager Changelog
 
+## [v1.3.61] - 2026-12-04
+### ⚡ 기준 agy 버전: v1.5.23 (Remote Control Web UI 개선사항 동기화)
+- **파일 뷰어 긴 URL/경로 줄바꿈 개선**:
+  - `agy v1.5.23`의 파일 뷰어 내 연속 토큰 가로 잘림 버그 수정 동기화
+  - `.file-viewer-body` 및 내부 `pre`, `code`, `a`에 `overflow-wrap: anywhere` 적용
+- **Diff / Review 모달 대용량 변경 내역 점진적 렌더링 (`더 보기`)**:
+  - `agy v1.5.23`의 Review 패널 프리징 방지 동기화
+  - Diff 뷰어 초기 렌더링을 200줄로 제한하고, 초과분은 `더 보기 (N줄 남음)` 버튼(`#btn-diff-show-more`)으로 400줄씩 점진적 로드
+- **터치 기기 컴포저 포커스 중 모델 피커 탭 무반응 방지 및 터치 타겟 확대**:
+  - `agy v1.5.23`의 터치 기기 피커 탭 누락 방지 및 푸터 타겟 확대 동기화
+  - `.model-picker-chip` 최소 높이(34px) 및 `touch-action: manipulation` 적용, `pointerdown` 포커스 유지로 키보드 레이아웃 점프에 의한 `click` 누락 차단
+
 ## [v1.3.60] - 2026-12-03
 ### ⚡ CLI 스타일 입력 히스토리 탐색 (↑/↓ 방향키 & 모바일 전용 버튼)
 - **키보드 ↑/↓ 방향키 기반 이전 프롬프트 불러오기**:

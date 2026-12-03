@@ -110,6 +110,7 @@ function run() {
   assert(css.includes('conv-link-chip'), 'mobile.css should style conv-link-chip');
   assert(css.includes('diff-clean-copy-btn'), 'mobile.css should style diff-clean-copy-btn');
   assert(css.includes('history-nav-btn'), 'mobile.css should style history-nav-btn');
+  assert(css.includes('diff-show-more-btn'), 'mobile.css should style diff-show-more-btn');
   assert(css.includes('scroll-bottom-badge'), 'mobile.css should style scroll-bottom-badge');
 
   const js = fs.readFileSync(jsPath, 'utf8');
@@ -179,6 +180,7 @@ function run() {
   assert(js.includes('composerInput.scrollTop = composerInput.scrollHeight'), 'mobile.js should auto-scroll composer during voice dictation');
   assert(js.includes('navigatePromptHistory'), 'mobile.js should include navigatePromptHistory');
   assert(js.includes('isCursorOnFirstLine'), 'mobile.js should include isCursorOnFirstLine');
+  assert(js.includes('btn-diff-show-more'), 'mobile.js should include btn-diff-show-more for large diffs');
 
   // PWA checks
   const manifestPath = path.join(__dirname, '../public/manifest.json');
