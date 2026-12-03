@@ -2244,6 +2244,38 @@ details.work-process-block[open] .claude-pill-arrow {
   gap: 8px;
 }
 
+/* CLI-style Prompt History Navigation Buttons */
+.history-nav-group {
+  display: inline-flex;
+  align-items: center;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 8px;
+  padding: 2px;
+  gap: 1px;
+}
+
+.history-nav-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #9aa0a6;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.history-nav-btn:hover,
+.history-nav-btn:active {
+  background: rgba(255, 255, 255, 0.12);
+  color: #e3e3e3;
+}
+
 .attach-btn {
   background: none;
   border: none;

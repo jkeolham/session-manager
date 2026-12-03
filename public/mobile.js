@@ -1239,6 +1239,9 @@
     if (isRecording) {
       stopVoiceRecording(false);
     }
+    if (typeof resetPromptHistoryNavigation === 'function') {
+      resetPromptHistoryNavigation();
+    }
     currentSession = session;
     localStorage.setItem('active_session', JSON.stringify(session));
 
@@ -2880,7 +2883,106 @@
     isComposing = false;
   });
 
+  // --- CLI-style Prompt History Navigation (ArrowUp / ArrowDown & Mobile Buttons) ---
+  let promptHistoryIndex = -1;
+  let promptHistoryDraft = '';
+
+  function resetPromptHistoryNavigation() {
+    promptHistoryIndex = -1;
+    promptHistoryDraft = '';
+  }
+
+  function getSessionPromptHistory() {
+    if (!chatHistory) return [];
+    const userMsgEls = chatHistory.querySelectorAll('.message.user');
+    const history = [];
+    userMsgEls.forEach((el) => {
+      const turn = el.__turnData;
+      const text = turn ? (turn.content || turn.text || '').trim() : '';
+      if (text && history[history.length - 1] !== text) {
+        history.push(text);
+      }
+    });
+    return history;
+  }
+
+  function isCursorOnFirstLine(textarea) {
+    if (!textarea) return false;
+    if (!textarea.value) return true;
+    if (textarea.selectionStart !== textarea.selectionEnd) return false;
+    return textarea.value.slice(0, textarea.selectionStart).indexOf('\n') === -1;
+  }
+
+  function isCursorOnLastLine(textarea) {
+    if (!textarea) return false;
+    if (!textarea.value) return true;
+    if (textarea.selectionStart !== textarea.selectionEnd) return false;
+    return textarea.value.slice(textarea.selectionStart).indexOf('\n') === -1;
+  }
+
+  function applyComposerHistoryValue(val) {
+    if (!composerInput) return;
+    composerInput.value = val;
+    composerInput.style.height = 'auto';
+    composerInput.style.height = `${Math.min(composerInput.scrollHeight, 160)}px`;
+    composerInput.scrollTop = composerInput.scrollHeight;
+    updateSendButtonState();
+    const len = val.length;
+    composerInput.setSelectionRange(len, len);
+  }
+
+  function navigatePromptHistory(direction) {
+    const history = getSessionPromptHistory();
+    if (history.length === 0) return false;
+
+    if (direction === 'prev') {
+      if (promptHistoryIndex === -1) {
+        promptHistoryDraft = composerInput.value;
+        promptHistoryIndex = history.length - 1;
+      } else if (promptHistoryIndex > 0) {
+        promptHistoryIndex--;
+      } else {
+        return true;
+      }
+      applyComposerHistoryValue(history[promptHistoryIndex]);
+      return true;
+    }
+
+    if (direction === 'next') {
+      if (promptHistoryIndex === -1) return false;
+      if (promptHistoryIndex < history.length - 1) {
+        promptHistoryIndex++;
+        applyComposerHistoryValue(history[promptHistoryIndex]);
+      } else {
+        const draft = promptHistoryDraft;
+        resetPromptHistoryNavigation();
+        applyComposerHistoryValue(draft);
+      }
+      return true;
+    }
+    return false;
+  }
+
+  const btnHistoryPrev = document.getElementById('btn-history-prev');
+  const btnHistoryNext = document.getElementById('btn-history-next');
+  if (btnHistoryPrev) {
+    btnHistoryPrev.addEventListener('click', (e) => {
+      e.preventDefault();
+      navigatePromptHistory('prev');
+      if (composerInput) composerInput.focus();
+    });
+  }
+  if (btnHistoryNext) {
+    btnHistoryNext.addEventListener('click', (e) => {
+      e.preventDefault();
+      navigatePromptHistory('next');
+      if (composerInput) composerInput.focus();
+    });
+  }
+
   composerInput.addEventListener('input', () => {
+    // 사용자가 직접 입력/편집 시 히스토리 탐색 상태 초기화
+    promptHistoryIndex = -1;
     // Autogrow up to 160px
     composerInput.style.height = 'auto';
     composerInput.style.height = `${Math.min(composerInput.scrollHeight, 160)}px`;
@@ -2891,11 +2993,29 @@
     if (isComposing || e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
+      resetPromptHistoryNavigation();
       sendMessage();
+      return;
+    }
+
+    // 슬래시 커맨드 메뉴가 열려 있을 때는 슬래시 메뉴 내비게이션 우선
+    if (slashActionMenu && !slashActionMenu.classList.contains('hidden')) return;
+
+    if (e.key === 'ArrowUp' && isCursorOnFirstLine(composerInput)) {
+      if (navigatePromptHistory('prev')) {
+        e.preventDefault();
+      }
+    } else if (e.key === 'ArrowDown' && isCursorOnLastLine(composerInput)) {
+      if (navigatePromptHistory('next')) {
+        e.preventDefault();
+      }
     }
   });
 
-  btnSend.addEventListener('click', sendMessage);
+  btnSend.addEventListener('click', () => {
+    resetPromptHistoryNavigation();
+    sendMessage();
+  });
 
   // Soft keyboard positioning with visualViewport API
   if (window.visualViewport) {
@@ -4402,6 +4522,9 @@
   function showWelcomeDashboard() {
     if (isRecording) {
       stopVoiceRecording(false);
+    }
+    if (typeof resetPromptHistoryNavigation === 'function') {
+      resetPromptHistoryNavigation();
     }
     currentSession = null;
     localStorage.removeItem('active_session');

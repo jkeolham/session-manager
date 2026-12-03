@@ -55,6 +55,8 @@ function run() {
   assert(html.includes('data-effort="xhigh"'), 'index.html must include xhigh effort button');
   assert(html.includes('data-effort="max"'), 'index.html must include max effort button');
   assert(html.includes('btn-close-model-picker'), 'index.html must include btn-close-model-picker');
+  assert(html.includes('btn-history-prev'), 'index.html must include btn-history-prev');
+  assert(html.includes('btn-history-next'), 'index.html must include btn-history-next');
 
   const css = fs.readFileSync(cssPath, 'utf8');
   assert(css.includes('--safe-area-inset') || css.includes('env(safe-area-inset'), 'mobile.css should handle safe area');
@@ -107,6 +109,7 @@ function run() {
   assert(css.includes('modal-backdrop.visible'), 'mobile.css should handle modal-backdrop.visible');
   assert(css.includes('conv-link-chip'), 'mobile.css should style conv-link-chip');
   assert(css.includes('diff-clean-copy-btn'), 'mobile.css should style diff-clean-copy-btn');
+  assert(css.includes('history-nav-btn'), 'mobile.css should style history-nav-btn');
   assert(css.includes('scroll-bottom-badge'), 'mobile.css should style scroll-bottom-badge');
 
   const js = fs.readFileSync(jsPath, 'utf8');
@@ -174,6 +177,8 @@ function run() {
   assert(js.includes('extractCleanCodeFromDiff'), 'mobile.js should include extractCleanCodeFromDiff');
   assert(js.includes('conv-link-chip'), 'mobile.js should render conversation:// links as conv-link-chip');
   assert(js.includes('composerInput.scrollTop = composerInput.scrollHeight'), 'mobile.js should auto-scroll composer during voice dictation');
+  assert(js.includes('navigatePromptHistory'), 'mobile.js should include navigatePromptHistory');
+  assert(js.includes('isCursorOnFirstLine'), 'mobile.js should include isCursorOnFirstLine');
 
   // PWA checks
   const manifestPath = path.join(__dirname, '../public/manifest.json');
