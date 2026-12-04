@@ -181,6 +181,9 @@ function run() {
   assert(js.includes('navigatePromptHistory'), 'mobile.js should include navigatePromptHistory');
   assert(js.includes('isCursorOnFirstLine'), 'mobile.js should include isCursorOnFirstLine');
   assert(js.includes('btn-diff-show-more'), 'mobile.js should include btn-diff-show-more for large diffs');
+  assert(js.includes('isVoiceStarting'), 'mobile.js should guard pending voice startup');
+  assert(js.includes('isDictationShortcutAllowed'), 'mobile.js should guard Ctrl+M dictation shortcut');
+  assert(js.includes('resetModalScroll'), 'mobile.js should reset modal scroll position on open');
 
   // PWA checks
   const manifestPath = path.join(__dirname, '../public/manifest.json');

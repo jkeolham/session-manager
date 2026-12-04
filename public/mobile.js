@@ -2685,7 +2685,7 @@
   }
 
   async function sendMessage() {
-    if (isRecording) {
+    if (isRecording || isVoiceStarting) {
       stopVoiceRecording(true, true);
       return;
     }
@@ -4728,11 +4728,18 @@
   // Plan Usage & Quotas Bottom Sheet Modal Logic
   // ============================================================================
 
+  function resetModalScroll(container) {
+    if (!container) return;
+    const scrollTarget = container.querySelector('.sheet-body, .modal-body, .changelog-body, .usage-modal-body, .automations-modal-body') || container;
+    if (scrollTarget) scrollTarget.scrollTop = 0;
+  }
+
   function openUsageModal() {
     closeModelPicker();
     if (usageModalSheet) {
       usageModalSheet.classList.add('visible');
       usageModalSheet.classList.add('open');
+      resetModalScroll(usageModalSheet);
     }
     if (usageModalBackdrop) {
       usageModalBackdrop.classList.add('visible');
@@ -4864,6 +4871,8 @@
   // --- Voice Recognition & Live Voice Mode (STT + TTS) ---
   let recognition = null;
   let isRecording = false;
+  let isVoiceStarting = false;
+  let voiceStartCanceled = false;
   let pendingVoiceAutoSend = false;
   let voiceStopTimer = null;
   let recordingSeconds = 0;
@@ -4950,6 +4959,7 @@
   }
 
   function startVoiceRecording() {
+    if (isRecording || isVoiceStarting) return;
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRecognition) {
       alert('사용하시는 브라우저가 음성 인식(Web Speech API)을 지원하지 않습니다.');
@@ -4960,6 +4970,8 @@
     stopSpeaking();
 
     try {
+      isVoiceStarting = true;
+      voiceStartCanceled = false;
       recognition = new SpeechRecognition();
       recognition.continuous = true;
       recognition.interimResults = true;
@@ -4973,6 +4985,13 @@
       let finalTranscript = '';
 
       recognition.onstart = () => {
+        isVoiceStarting = false;
+        if (voiceStartCanceled || !recognition) {
+          try { recognition && recognition.abort(); } catch (e) {}
+          recognition = null;
+          isRecording = false;
+          return;
+        }
         isRecording = true;
         recordingSeconds = 0;
         if (voiceRecTimer) voiceRecTimer.innerText = '0:00';
@@ -5015,6 +5034,7 @@
       };
 
       recognition.onend = () => {
+        isVoiceStarting = false;
         if (voiceStopTimer) {
           clearTimeout(voiceStopTimer);
           voiceStopTimer = null;
@@ -5029,11 +5049,13 @@
       recognition.start();
     } catch (err) {
       console.error('음성 인식 시작 오류:', err);
+      isVoiceStarting = false;
       stopVoiceRecording(true);
     }
   }
 
   function finalizeVoiceStop() {
+    isVoiceStarting = false;
     if (voiceStopTimer) {
       clearTimeout(voiceStopTimer);
       voiceStopTimer = null;
@@ -5048,12 +5070,33 @@
   }
 
   function stopVoiceRecording(commitText = true, autoSend = false) {
+    const wasStarting = isVoiceStarting && !isRecording;
     isRecording = false;
+    isVoiceStarting = false;
     clearInterval(recordingTimerInterval);
     recordingTimerInterval = null;
 
     if (voiceRecordingBar) voiceRecordingBar.style.display = 'none';
     if (btnVoice) btnVoice.classList.remove('recording');
+
+    // 마이크 시작 대기 중 취소되거나 전송이 눌린 경우 즉시 중단하여 트랙/상태 누수 차단
+    if (wasStarting) {
+      voiceStartCanceled = true;
+      pendingVoiceAutoSend = false;
+      if (recognition) {
+        try { recognition.abort(); } catch (e) {}
+        recognition = null;
+      }
+      if (!commitText && composerInput) {
+        composerInput.value = textBeforeRecording;
+        composerInput.style.height = 'auto';
+        composerInput.style.height = Math.min(composerInput.scrollHeight, 160) + 'px';
+        updateSendButtonState();
+      } else if (autoSend && composerInput && composerInput.value.trim()) {
+        sendMessage();
+      }
+      return;
+    }
 
     if (!commitText) {
       pendingVoiceAutoSend = false;
@@ -5149,6 +5192,28 @@
         stopVoiceRecording(false);
       });
     }
+
+    // Ctrl+M 딕테이션 단축키 (컴포저가 숨김/비활성 상태이거나 모달에 가려진 경우 차단)
+    function isDictationShortcutAllowed() {
+      if (!composerInput || composerInput.disabled || composerInput.offsetParent === null) return false;
+      if (document.activeElement !== composerInput) return false;
+      const hasOpenModal = !!document.querySelector(
+        '.bottom-sheet.open, .bottom-sheet.visible, .modal-backdrop.visible, .modal-overlay.open, .modal-sheet.open, .changelog-modal.open'
+      );
+      return !hasOpenModal;
+    }
+
+    document.addEventListener('keydown', (e) => {
+      if (e.ctrlKey && !e.metaKey && !e.altKey && (e.key || '').toLowerCase() === 'm') {
+        if (!isDictationShortcutAllowed()) return;
+        e.preventDefault();
+        if (isRecording || isVoiceStarting) {
+          stopVoiceRecording(true);
+        } else {
+          startVoiceRecording();
+        }
+      }
+    });
   }
 
   function initDrawerComposer() {
@@ -5217,6 +5282,7 @@
     if (automationsModalSheet) {
       automationsModalSheet.classList.add('visible');
       automationsModalSheet.classList.add('open');
+      resetModalScroll(automationsModalSheet);
     }
     if (automationsModalBackdrop) {
       automationsModalBackdrop.classList.add('visible');
@@ -5515,6 +5581,7 @@
   function openChangelogModal() {
     if (!changelogModal) return;
     changelogModal.classList.add('open');
+    resetModalScroll(changelogModal);
     if (changelogBackdrop) changelogBackdrop.classList.add('open');
     loadChangelogData();
   }

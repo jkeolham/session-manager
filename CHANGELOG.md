@@ -1,5 +1,15 @@
 # Session Manager Changelog
 
+## [v1.3.64] - 2026-12-05
+### ⚡ 기준 agy 버전: v1.5.24 (Remote Control Web UI 개선사항 동기화)
+- **음성 딕테이션 시작 대기 중 레이스 컨디션 및 단축키 가드 (`public/mobile.js`)**:
+  - `agy v1.5.24`의 음성 딕테이션 트랙 누수·전송 레이스·`Ctrl+M` 오작동 방지 동기화
+  - 마이크 시작 대기 중(`isVoiceStarting`) 취소 또는 메시지 전송(`sendMessage`) 시 즉시 중단(`voiceStartCanceled`)해 비워진 입력창에 녹음이 이어지는 문제 차단
+  - 컴포저가 비활성/숨김 상태이거나 모달이 열려 있을 때 `Ctrl+M` 딕테이션 단축키 실행 차단(`isDictationShortcutAllowed`)
+- **모달 화면 열기 시 스크롤 최상단 초기화 (`public/mobile.js`)**:
+  - `agy v1.5.24`의 설정/모달 스크롤 오프셋 잔류 방지 동기화
+  - 사용량·자동화·변경이력 모달 오픈 시 이전 스크롤 위치가 남지 않도록 `resetModalScroll()` 적용
+
 ## [v1.3.63] - 2026-12-04
 ### 🐛 `/compact` 실행 후 처리 중 스피너 무한 회전 버그 수정
 - **`CHECKPOINT` 스텝 파싱 지원 (`transcript-parser.js`)**:
