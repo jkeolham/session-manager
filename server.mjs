@@ -410,6 +410,19 @@ export function createServer(options = {}) {
         return;
       }
 
+      // 1.00c GET /api/slash-commands — return daemon slash commands & skills
+      if (req.method === 'GET' && pathname === '/api/slash-commands') {
+        try {
+          const cid = urlObj.searchParams.get('cid');
+          const fullCid = (cid && cid.length > 10) ? cid : (cid ? findFullCidByPrefix(cid) : null);
+          const result = await daemonBridge.getSlashCommands(fullCid || cid || null);
+          sendJson(res, 200, result);
+        } catch (err) {
+          sendError(res, 500, err.message);
+        }
+        return;
+      }
+
       // 1.01 GET /api/diff — return git status and diff for the session's workspace
       if (req.method === 'GET' && pathname === '/api/diff') {
         const cid = urlObj.searchParams.get('cid');

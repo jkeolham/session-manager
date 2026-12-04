@@ -296,6 +296,16 @@ async function getUserUsageSummary() {
   return getFallbackUsage();
 }
 
+async function getSlashCommands(cid = null) {
+  try {
+    const qs = cid ? `?cid=${encodeURIComponent(cid)}` : '';
+    const res = await request('GET', `/slash-commands${qs}`, null, 5000);
+    return { ok: true, commands: Array.isArray(res?.commands) ? res.commands : [] };
+  } catch (e) {
+    return { ok: false, commands: [], error: e.message };
+  }
+}
+
 async function newConversation(text, title, model) {
   return request('POST', '/new', { text, title, model }, 300000);
 }
@@ -305,4 +315,4 @@ async function deleteConversation(cid) {
   return request('POST', '/delete', { cid });
 }
 
-module.exports = { isAvailable, sendPrompt, respondToInteraction, getAvailableModels, getUserUsageSummary, newConversation, deleteConversation, BOOTSTRAP_HINT };
+module.exports = { isAvailable, sendPrompt, respondToInteraction, getAvailableModels, getUserUsageSummary, getSlashCommands, newConversation, deleteConversation, BOOTSTRAP_HINT };

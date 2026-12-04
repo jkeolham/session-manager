@@ -2685,6 +2685,21 @@
     const hasAttachments = pendingAttachments.length > 0;
     if (!rawText && !hasAttachments) return;
 
+    // 로컬 모달/액션 슬래시 커맨드를 직접 입력 후 전송한 경우 서버로 보내지 않고 즉시 실행
+    if (!hasAttachments && !activeReplyTarget && rawText.startsWith('/')) {
+      const localActionItem = (typeof SLASH_ACTIONS !== 'undefined' ? SLASH_ACTIONS : []).find(
+        item => item.action && item.cmd.toLowerCase() === rawText.toLowerCase()
+      );
+      if (localActionItem) {
+        composerInput.value = '';
+        composerInput.style.height = 'auto';
+        if (typeof hideSlashMenu === 'function') hideSlashMenu();
+        updateSendButtonState();
+        localActionItem.action();
+        return;
+      }
+    }
+
     let text = rawText;
     if (activeReplyTarget) {
       const snippet = (activeReplyTarget.snippet || '').replace(/\r?\n+/g, ' ').slice(0, 120);
@@ -5813,8 +5828,43 @@
     showSlashMenu();
   }
 
+  async function loadDynamicSlashCommands(cid = null) {
+    try {
+      const qs = cid ? `?cid=${encodeURIComponent(cid)}` : '';
+      const res = await fetch(`/api/slash-commands${qs}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      const cmds = Array.isArray(data?.commands) ? data.commands : [];
+      if (cmds.length === 0) return;
+
+      const existingCmds = new Set(SLASH_ACTIONS.map(item => item.cmd.toLowerCase()));
+      for (const c of cmds) {
+        const info = c?.info || {};
+        const name = (info.name || '').trim();
+        if (!name) continue;
+        const cmdStr = `/${name}`;
+        if (existingCmds.has(cmdStr.toLowerCase())) continue;
+        existingCmds.add(cmdStr.toLowerCase());
+
+        const isSkill = info.type === 'SLASH_COMMAND_TYPE_SKILL';
+        const isWorkflow = info.type === 'SLASH_COMMAND_TYPE_WORKFLOW';
+        SLASH_ACTIONS.push({
+          cmd: cmdStr,
+          label: c.title || name,
+          desc: c.description || (isSkill ? '설치된 에이전트 스킬' : '데몬 슬래시 커맨드'),
+          icon: isSkill ? '🧩' : (isWorkflow ? '🔄' : '⚡'),
+          badge: isSkill ? 'Skill' : (isWorkflow ? 'Workflow' : 'Slash'),
+          snippet: name === 'compact' ? cmdStr : `${cmdStr} `
+        });
+      }
+    } catch (e) {
+      // 동적 슬래시 커맨드 조회 실패 시 기본 정적 목록 유지
+    }
+  }
+
   function initSlashActionMenu() {
     if (!composerInput || !slashActionMenu || !slashMenuList) return;
+    loadDynamicSlashCommands();
 
     composerInput.addEventListener('input', handleSlashInput);
 

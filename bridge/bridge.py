@@ -37,6 +37,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -94,15 +95,118 @@ def last_model(cid):
     return DEFAULT_MODEL
 
 
+_DEFAULT_MODEL_CACHE = {"ts": 0.0, "model": None}
+_SLASH_COMMANDS_CACHE = {"ts": 0.0, "commands": []}
+SLASH_CMD_RE = re.compile(r"^\s*/([A-Za-z0-9_.:-]+)(.*)$", re.DOTALL)
+
+
+def get_live_default_model():
+    """Fetch an active model enum from GetAvailableModels with a 5-minute cache."""
+    now = time.time()
+    if _DEFAULT_MODEL_CACHE["model"] and now - _DEFAULT_MODEL_CACHE["ts"] < 300:
+        return _DEFAULT_MODEL_CACHE["model"]
+    try:
+        res = ls_rpc("GetAvailableModels", {})
+        root = res.get("response") if isinstance(res.get("response"), dict) else res
+        models_map = root.get("models") or {}
+        sorts = (root.get("agentModelSorts") or [{}])[0].get("groups") or [{}]
+        for mid in (sorts[0].get("modelIds") or []):
+            if "disabled" in mid:
+                continue
+            m = models_map.get(mid) or {}
+            enum_val = (m.get("modelOrAlias") or {}).get("model") or mid
+            if enum_val:
+                _DEFAULT_MODEL_CACHE["model"] = enum_val
+                _DEFAULT_MODEL_CACHE["ts"] = now
+                return enum_val
+        for mid, m in models_map.items():
+            if "disabled" in mid:
+                continue
+            enum_val = (m.get("modelOrAlias") or {}).get("model") or mid
+            if enum_val:
+                _DEFAULT_MODEL_CACHE["model"] = enum_val
+                _DEFAULT_MODEL_CACHE["ts"] = now
+                return enum_val
+    except Exception:
+        pass
+    return DEFAULT_MODEL
+
+
+def get_slash_commands(cid=None, planner=None, force_refresh=False):
+    """Query Language Server GetSlashCommands with a short TTL cache."""
+    now = time.time()
+    if not force_refresh and not cid and _SLASH_COMMANDS_CACHE["commands"] and now - _SLASH_COMMANDS_CACHE["ts"] < 60:
+        return _SLASH_COMMANDS_CACHE["commands"]
+
+    if isinstance(planner, str):
+        eff_planner = {"planModel": planner, "requestedModel": {"model": planner}}
+    elif isinstance(planner, dict) and planner.get("planModel"):
+        eff_planner = planner
+    else:
+        m = last_model(cid) if cid else get_live_default_model()
+        if m == DEFAULT_MODEL:
+            m = get_live_default_model()
+        eff_planner = {"planModel": m, "requestedModel": {"model": m}}
+
+    payload = {"cascadeConfig": {"plannerConfig": eff_planner}}
+    if cid and CID_RE.match(cid):
+        payload["cascadeId"] = cid
+
+    res = ls_rpc("GetSlashCommands", payload)
+    if res.get("error") and "unknown model key" in str(res.get("error")):
+        _DEFAULT_MODEL_CACHE["ts"] = 0.0
+        live_m = get_live_default_model()
+        payload["cascadeConfig"] = {"plannerConfig": {"planModel": live_m, "requestedModel": {"model": live_m}}}
+        res = ls_rpc("GetSlashCommands", payload)
+
+    commands = res.get("commands") if isinstance(res, dict) else None
+    if isinstance(commands, list):
+        _SLASH_COMMANDS_CACHE["commands"] = commands
+        _SLASH_COMMANDS_CACHE["ts"] = now
+        return commands
+    return _SLASH_COMMANDS_CACHE["commands"] or []
+
+
+def build_message_items(text, cid=None, planner=None):
+    """Convert leading /slash commands into native ContextScopeItem.slashCommand items."""
+    m = SLASH_CMD_RE.match(text or "")
+    if m:
+        cmd_name = m.group(1)
+        rest = m.group(2) or ""
+        commands = get_slash_commands(cid=cid, planner=planner)
+        matched = None
+        for cmd in commands:
+            info = cmd.get("info") or {}
+            if info.get("name") == cmd_name:
+                matched = info
+                break
+        if matched is None:
+            lower_name = cmd_name.lower()
+            for cmd in commands:
+                info = cmd.get("info") or {}
+                if (info.get("name") or "").lower() == lower_name:
+                    matched = info
+                    break
+        if matched is not None:
+            items = [{"item": {"slashCommand": {"info": matched}}}]
+            if rest.strip():
+                items.append({"text": rest})
+            return items
+    return [{"text": text}]
+
+
 def send_user(cid, text, planner=None):
     """SendUserCascadeMessage on the daemon LS — the dashboard's own call."""
     if isinstance(planner, str):
         planner = {"planModel": planner, "requestedModel": {"model": planner}}
     elif not planner:
         model = last_model(cid)
+        if model == DEFAULT_MODEL:
+            model = get_live_default_model()
         planner = {"planModel": model, "requestedModel": {"model": model}}
+    items = build_message_items(text, cid=cid, planner=planner)
     return ls_rpc("SendUserCascadeMessage",
-                  {"cascadeId": cid, "items": [{"text": text}], "cascadeConfig": {"plannerConfig": planner}})
+                  {"cascadeId": cid, "items": items, "cascadeConfig": {"plannerConfig": planner}})
 
 
 def delete_conversation(cid):
@@ -369,7 +473,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        path = self.path.rstrip("/")
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path.rstrip("/")
         if path in ("", "/health"):
             self._reply(200, {"ok": True, "ls": LS_ADDRESS, "lsAlive": ls_alive(LS_ADDRESS), "pid": os.getpid()})
         elif path == "/models":
@@ -382,6 +487,14 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 resp = ls_rpc("RetrieveUserQuotaSummary", {})
                 self._reply(200, resp)
+            except Exception as e:
+                self._reply(500, {"error": str(e)})
+        elif path == "/slash-commands":
+            try:
+                qs = urllib.parse.parse_qs(parsed.query)
+                cid = (qs.get("cid") or [None])[0]
+                commands = get_slash_commands(cid=cid)
+                self._reply(200, {"commands": commands})
             except Exception as e:
                 self._reply(500, {"error": str(e)})
         else:

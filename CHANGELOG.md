@@ -1,5 +1,16 @@
 # Session Manager Changelog
 
+## [v1.3.62] - 2026-12-04
+### 🐛 슬래시(`/`) 커맨드 및 스킬 인식 오류 수정
+- **데몬 네이티브 `slashCommand` 구조 전송 (`bridge/bridge.py`)**:
+  - 기존 `SendUserCascadeMessage` 호출 시 `/compact`, `/plan`, `/goal` 등 슬래시 명령어가 단순 일반 텍스트(`{"text": "..."}`)로 전달되어 시스템 명령으로 동작하지 않던 문제 해결
+  - Language Server의 `GetSlashCommands` RPC로 활성 커맨드/스킬 목록을 조회해 선행 `/command`를 네이티브 `{"item": {"slashCommand": {"info": ...}}}` 스코프 아이템으로 변환 전송 (`build_message_items`)
+  - 일반 파일 경로(`/usr/bin/...` 등)처럼 등록된 커맨드가 아닌 경우는 기존처럼 일반 텍스트로 유지
+- **동적 슬래시 커맨드/스킬 자동완성 연동 및 로컬 액션 직접 실행**:
+  - `GET /api/slash-commands` 엔드포인트 신설 (`server.mjs`, `daemon-bridge.js`, `bridge/bridge.py`)
+  - 프론트엔드(`public/mobile.js`) 초기화 시 설치된 스킬/워크플로우를 자동완성 메뉴에 병합(`loadDynamicSlashCommands`)
+  - `/model`, `/usage`, `/diff`, `/automations`, `/changelog`, `/rename` 등 로컬 모달/액션 커맨드를 직접 입력 후 전송해도 즉시 실행되도록 개선
+
 ## [v1.3.61] - 2026-12-04
 ### ⚡ 기준 agy 버전: v1.5.23 (Remote Control Web UI 개선사항 동기화)
 - **파일 뷰어 긴 URL/경로 줄바꿈 개선**:

@@ -63,6 +63,12 @@ async function run() {
     assert(clData.syncedAgyVersion, 'clData should have syncedAgyVersion');
     assert(clData.changelog.includes('Session Manager Changelog'), 'clData.changelog should contain header');
 
+    // 1e. GET /api/slash-commands
+    const resSlash = await request('/api/slash-commands');
+    assert.strictEqual(resSlash.status, 200, 'GET /api/slash-commands should return 200');
+    const slashData = JSON.parse(resSlash.body);
+    assert(Array.isArray(slashData.commands), 'slashData.commands should be an array');
+
     // 2. GET /api/transcript with missing query params -> 400
     const resInvalid = await request('/api/transcript');
     assert.strictEqual(resInvalid.status, 400, 'GET /api/transcript without params should return 400');
