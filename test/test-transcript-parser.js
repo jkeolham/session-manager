@@ -262,4 +262,18 @@ assert(merged[1].questionData, 'Merged assistant turn MUST retain questionData')
 assert.strictEqual(merged[1].questionData.isPending, true);
 assert.strictEqual(merged[1].index, 3, 'Merged assistant turn should have latest index 3');
 
+// 7. Test /compact CHECKPOINT step parsing (prevents infinite processing spinner)
+const compactJsonl = [
+  JSON.stringify({ step_index: 100, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: '<USER_REQUEST>\n/compact\n</USER_REQUEST>' }),
+  JSON.stringify({ step_index: 101, source: 'SYSTEM', type: 'CHECKPOINT', status: 'DONE', content: '# Resuming from a compaction\nSummary body' })
+].join('\n');
+
+const compactParsed = parseTranscriptString(compactJsonl, 10);
+assert.strictEqual(compactParsed.turns.length, 2, 'CHECKPOINT after /compact should produce an assistant completion turn');
+assert.strictEqual(compactParsed.turns[0].role, 'user');
+assert.strictEqual(compactParsed.turns[1].role, 'assistant');
+assert.strictEqual(compactParsed.turns[1].isCompactionCheckpoint, true);
+assert(compactParsed.turns[1].content.includes('압축'), 'CHECKPOINT turn should contain Korean compaction message');
+assert.strictEqual(compactParsed.turns[1].thinking, '# Resuming from a compaction\nSummary body');
+
 console.log('✅ test-transcript-parser passed!');

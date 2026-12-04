@@ -236,6 +236,17 @@ function parseTranscriptString(rawText, limit = 50, beforeIndex = null) {
         }
 
         allTurns.push(turnObj);
+      } else if (obj.type === 'CHECKPOINT') {
+        const rawCheckpoint = typeof obj.content === 'string' ? obj.content.trim() : '';
+        allTurns.push({
+          index: obj.step_index || allTurns.length + 1,
+          role: 'assistant',
+          content: '🗜️ 대화 컨텍스트가 요약·압축되었습니다.',
+          toolCalls: [],
+          thinking: rawCheckpoint || null,
+          isCompactionCheckpoint: true,
+          timestamp: obj.timestamp || obj.created_at || null
+        });
       }
     } catch (e) {
       // Ignore corrupted lines safely

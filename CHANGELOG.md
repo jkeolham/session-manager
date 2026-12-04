@@ -1,5 +1,13 @@
 # Session Manager Changelog
 
+## [v1.3.63] - 2026-12-04
+### 🐛 `/compact` 실행 후 처리 중 스피너 무한 회전 버그 수정
+- **`CHECKPOINT` 스텝 파싱 지원 (`transcript-parser.js`)**:
+  - `/compact` 단독 실행 시 `PLANNER_RESPONSE` 대신 `type: "CHECKPOINT"` 스텝만 기록되어 마지막 턴이 사용자 턴(`/compact`)으로 남아 처리 중 스피너(`.user-processing-indicator`)가 멈추지 않던 문제 해결
+  - `CHECKPOINT` 스텝을 완료된 어시스턴트 턴(`isCompactionCheckpoint: true`, `"🗜️ 대화 컨텍스트가 요약·압축되었습니다."`, 요약 본문은 `thinking` 블록에 보존)으로 파싱
+- **SSE `turn` 이벤트 수신 시 실행 상태 즉시 해제 (`public/mobile.js`)**:
+  - `connectStream`의 `turn` 핸들러에서 어시스턴트 완료 턴(체크포인트 포함) 수신 시 `currentSession.isRunning = false`, `status = 'CASCADE_RUN_STATUS_IDLE'` 및 `updateUserProcessingState()` 즉시 갱신
+
 ## [v1.3.62] - 2026-12-04
 ### 🐛 슬래시(`/`) 커맨드 및 스킬 인식 오류 수정
 - **데몬 네이티브 `slashCommand` 구조 전송 (`bridge/bridge.py`)**:

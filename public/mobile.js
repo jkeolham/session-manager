@@ -2228,12 +2228,21 @@
             updateAssistantTurnElement(lastMsg, prevTurn);
             scrollToBottom();
             if (prevTurn.content || prevTurn.questionData) {
+              if (currentSession && prevTurn.content && prevTurn.content.trim()) {
+                currentSession.isRunning = false;
+                currentSession.status = 'CASCADE_RUN_STATUS_IDLE';
+                updateUserProcessingState();
+              }
               checkAndProcessQueue();
             }
             return;
           }
         }
 
+        if (turn.role === 'assistant' && turn.content && turn.content.trim() && currentSession) {
+          currentSession.isRunning = false;
+          currentSession.status = 'CASCADE_RUN_STATUS_IDLE';
+        }
         appendTurn(turn);
         if (turn.role === 'assistant' && turn.content) {
           checkAndProcessQueue();
