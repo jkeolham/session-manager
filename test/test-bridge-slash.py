@@ -107,7 +107,7 @@ class TestBridgeSlashCommands(unittest.TestCase):
                 "agentModelSorts": [{"groups": [{"modelIds": ["gemini-4-neon"]}]}],
                 "models": {
                     "gemini-4-neon": {
-                        "modelOrAlias": {"model": "MODEL_PLACEHOLDER_M526"}
+                        "model": "MODEL_PLACEHOLDER_M526"
                     }
                 },
             }

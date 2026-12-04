@@ -114,7 +114,7 @@ def get_live_default_model():
             if "disabled" in mid:
                 continue
             m = models_map.get(mid) or {}
-            enum_val = (m.get("modelOrAlias") or {}).get("model") or mid
+            enum_val = m.get("model") or (m.get("modelOrAlias") or {}).get("model") or mid
             if enum_val:
                 _DEFAULT_MODEL_CACHE["model"] = enum_val
                 _DEFAULT_MODEL_CACHE["ts"] = now
@@ -122,7 +122,7 @@ def get_live_default_model():
         for mid, m in models_map.items():
             if "disabled" in mid:
                 continue
-            enum_val = (m.get("modelOrAlias") or {}).get("model") or mid
+            enum_val = m.get("model") or (m.get("modelOrAlias") or {}).get("model") or mid
             if enum_val:
                 _DEFAULT_MODEL_CACHE["model"] = enum_val
                 _DEFAULT_MODEL_CACHE["ts"] = now
