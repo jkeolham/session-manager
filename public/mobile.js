@@ -134,7 +134,7 @@
           // Local file link detection (file:// scheme or local filesystem paths)
           const isFile = href.startsWith('file://') || href.startsWith('/home/') || href.startsWith('/tmp/');
           if (isFile) {
-            return `<a class="markdown-link file-preview-link" href="#" data-file-path="${escapeHtml(href)}"${title}><span class="file-icon">📄</span> ${text}</a>`;
+            return `<a class="markdown-link file-preview-link" href="#" data-file-path="${escapeHtml(href)}"${title}><span class="link-icon-nowrap"><span class="file-icon">📄</span>&nbsp;</span>${text}</a>`;
           }
 
           if (href.startsWith('conversation://')) {
@@ -142,7 +142,10 @@
             return `<button type="button" class="conv-link-chip" data-conv-id="${escapeHtml(cid)}" title="클릭하여 세션 열기 또는 ID 복사">💬 ${text}</button>`;
           }
 
-          return `<a class="markdown-link" href="${escapeHtml(href)}"${title} target="_blank" rel="noopener">${text}</a>`;
+          const wrappedText = typeof wrapTrailingLinkArrow === 'function'
+            ? wrapTrailingLinkArrow(text)
+            : `${text}<span class="external-link-arrow" aria-hidden="true">&nbsp;↗</span>`;
+          return `<a class="markdown-link external-web-link" href="${escapeHtml(href)}"${title} target="_blank" rel="noopener">${wrappedText}</a>`;
         }
       }
     });
@@ -373,6 +376,9 @@
       parsed = fallbackParseMarkdown(text);
     }
 
+    // 3-1. 진행 중 태스크 마커([/])를 loose 리스트 및 <details> 내부에서도 진행 중 배지로 변환
+    parsed = parsed.replace(/<li>(\s*(?:<p>\s*)?)\[\/\]\s+/gi, '<li>$1<span class="task-in-progress-badge" title="진행 중" aria-label="진행 중">◐</span> ');
+
     // 4. 수식 토큰 복원 (<p> 언래핑 및 함수형 콜백으로 수식 HTML 내 특수문자 보존)
     mathTokens.forEach((tokenHtml, idx) => {
       const tokenStr = `%%MATH_TOKEN_${idx}%%`;
@@ -386,6 +392,19 @@
 
     // 5. XSS 방어: DOMPurify로 최종 소독 (KaTeX MathML 태그 및 SVG 보존)
     return sanitizeHtml(parsed);
+  }
+
+  function wrapTrailingLinkArrow(linkInnerHtml) {
+    const arrowHtml = '<span class="external-link-arrow" aria-hidden="true">↗</span>';
+    if (!linkInnerHtml || typeof linkInnerHtml !== 'string') return arrowHtml;
+    const m = linkInnerHtml.match(/^(.*\s+)([^\s<>]+)$/);
+    if (m) {
+      return `${m[1]}<span class="link-tail-nowrap">${m[2]}&nbsp;${arrowHtml}</span>`;
+    }
+    if (!/<[^>]+>/.test(linkInnerHtml)) {
+      return `<span class="link-tail-nowrap">${linkInnerHtml}&nbsp;${arrowHtml}</span>`;
+    }
+    return `${linkInnerHtml}<span class="link-tail-nowrap">&nbsp;${arrowHtml}</span>`;
   }
 
   function sanitizeHtml(dirtyHtml) {
@@ -1236,11 +1255,24 @@
 
   async function selectSession(session) {
     if (!session) return;
-    if (isRecording) {
+    if (isRecording || isVoiceStarting) {
       stopVoiceRecording(false);
     }
     if (typeof resetPromptHistoryNavigation === 'function') {
       resetPromptHistoryNavigation();
+    }
+    try {
+      if (composerInput) {
+        composerInput.value = '';
+        composerInput.style.height = 'auto';
+      }
+      pendingAttachments = [];
+      if (typeof renderAttachmentPreviews === 'function') {
+        renderAttachmentPreviews();
+      }
+      updateSendButtonState();
+    } catch (e) {
+      console.warn('Composer reset error:', e);
     }
     currentSession = session;
     localStorage.setItem('active_session', JSON.stringify(session));
@@ -2856,11 +2888,17 @@
         throw new Error(errData.error || `HTTP ${res.status}`);
       }
     } catch (err) {
-      if (err.message && (err.message.includes('not found') || err.message.includes('No conversation'))) {
-        alert(`세션을 찾을 수 없습니다: ${err.message}\n세션 목록을 새로고침합니다.`);
+      const msg = err && err.message ? err.message : '';
+      if (msg && (msg.includes('not found') || msg.includes('No conversation'))) {
+        alert(`세션을 찾을 수 없습니다: ${msg}\n세션 목록을 새로고침합니다.`);
         fetchSessions();
+      } else if (msg && /5-hour|usage limit|quota|rate limit|exhausted/i.test(msg)) {
+        showToast('5시간 사용량 한도에 도달했습니다. 다른 모델을 선택해 주세요.');
+        if (typeof openModelPicker === 'function') {
+          openModelPicker();
+        }
       } else {
-        alert(`전송 실패: ${err.message}`);
+        alert(`전송 실패: ${msg}`);
       }
     } finally {
       isSending = false;

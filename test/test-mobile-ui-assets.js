@@ -184,6 +184,10 @@ function run() {
   assert(js.includes('isVoiceStarting'), 'mobile.js should guard pending voice startup');
   assert(js.includes('isDictationShortcutAllowed'), 'mobile.js should guard Ctrl+M dictation shortcut');
   assert(js.includes('resetModalScroll'), 'mobile.js should reset modal scroll position on open');
+  assert(js.includes('task-in-progress-badge'), 'mobile.js should render [/] task markers as task-in-progress-badge');
+  assert(js.includes('wrapTrailingLinkArrow'), 'mobile.js should wrap trailing external link arrows to prevent orphan line wraps');
+  assert(css.includes('.link-tail-nowrap'), 'mobile.css should style .link-tail-nowrap');
+  assert(css.includes('.task-in-progress-badge'), 'mobile.css should style .task-in-progress-badge');
 
   // PWA checks
   const manifestPath = path.join(__dirname, '../public/manifest.json');

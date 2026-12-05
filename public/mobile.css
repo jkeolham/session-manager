@@ -1084,6 +1084,37 @@ a:hover code,
   text-decoration-color: rgba(255, 255, 255, 0.6);
 }
 
+/* agy v1.5.25: 래핑된 링크의 아이콘/외부링크 화살표 단독 줄바꿈 고립 방지 */
+.link-icon-nowrap,
+.link-tail-nowrap {
+  white-space: nowrap;
+}
+
+.external-link-arrow {
+  display: inline-block;
+  font-size: 0.85em;
+  opacity: 0.82;
+  vertical-align: baseline;
+  text-decoration: none;
+}
+
+/* agy v1.5.25: loose 리스트 및 <details> 내 [/] 진행 중 태스크 배지 */
+.task-in-progress-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  margin-right: 4px;
+  border-radius: 3px;
+  font-size: 11px;
+  line-height: 1;
+  color: #7cacf8;
+  background: rgba(124, 172, 248, 0.16);
+  border: 1px solid rgba(124, 172, 248, 0.45);
+  vertical-align: middle;
+}
+
 .message.user .bubble a code {
   color: #ffffff;
   background: rgba(255, 255, 255, 0.2);

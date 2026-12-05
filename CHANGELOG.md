@@ -1,5 +1,17 @@
 # Session Manager Changelog
 
+## [v1.3.65] - 2026-12-06
+### ⚡ 기준 agy 버전: v1.5.25 (Remote Control Web UI 개선사항 동기화)
+- **진행 중 `[/]` 태스크 마커 렌더링 개선 (`public/mobile.js`, `public/mobile.css`)**:
+  - `agy v1.5.25`의 loose 마크다운 리스트 및 `<details>` 블록 내 `[/]` 리터럴 노출 버그 수정 동기화
+  - `<li>` 및 `<li><p>` 시작부의 `[/]`를 `.task-in-progress-badge` (`◐`) 배지로 변환해 일관된 진행 중 태스크 표시
+- **래핑된 마크다운 링크 아이콘/화살표 고립 방지 (`public/mobile.js`, `public/mobile.css`)**:
+  - `agy v1.5.25`의 웹 링크 선행 아이콘 및 후행 화살표 줄바꿈 고립 방지 동기화
+  - `wrapTrailingLinkArrow()` 및 `.link-icon-nowrap`, `.link-tail-nowrap` 적용으로 긴 링크 줄바꿈 시 아이콘/화살표(`↗`)만 별도 줄에 남지 않도록 개선
+- **세션 전환 시 컴포저 안전 초기화 및 사용량 한도 모델 전환 유도 (`public/mobile.js`)**:
+  - `selectSession()` 진입 시 `isVoiceStarting` 포함 녹음 중단 및 컴포저 초안/첨부파일 안전 초기화(`try-catch` 방어)
+  - `executeDirectSend()`에서 5시간 사용량 한도 초과 오류 감지 시 안내 토스트와 함께 모델 피커(`openModelPicker`) 자동 오픈
+
 ## [v1.3.64] - 2026-12-05
 ### ⚡ 기준 agy 버전: v1.5.24 (Remote Control Web UI 개선사항 동기화)
 - **음성 딕테이션 시작 대기 중 레이스 컨디션 및 단축키 가드 (`public/mobile.js`)**:
