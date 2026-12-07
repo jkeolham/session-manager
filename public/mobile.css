@@ -2264,15 +2264,32 @@ details.work-process-block[open] .claude-pill-arrow {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 6px;
   width: 100%;
+  min-width: 0;
   padding-top: 2px;
 }
 
-.toolbar-left,
+.toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 0%;
+  min-width: 0;
+  overflow: hidden;
+}
+
 .toolbar-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  flex: 0 0 auto;
+  flex-shrink: 0;
+}
+
+.toolbar-left > .attach-btn,
+.toolbar-left > .toggle-chips-btn {
+  flex-shrink: 0;
 }
 
 /* CLI-style Prompt History Navigation Buttons */
@@ -2329,12 +2346,15 @@ details.work-process-block[open] .claude-pill-arrow {
 .model-picker-chip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
   background: #2a2b2e;
   border: 1px solid rgba(255, 255, 255, 0.06);
   border-radius: 18px;
   min-height: 34px;
-  padding: 6px 12px;
+  padding: 6px 10px;
   color: var(--text-primary);
   font-size: 13px;
   font-weight: 500;
@@ -2350,10 +2370,39 @@ details.work-process-block[open] .claude-pill-arrow {
 }
 
 .model-name-text {
+  flex: 1 1 auto;
+  min-width: 0;
   max-width: 170px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+@media (max-width: 480px) {
+  .composer-toolbar {
+    gap: 4px;
+  }
+  .toolbar-left,
+  .toolbar-right {
+    gap: 4px;
+  }
+  .history-nav-btn {
+    width: 24px;
+    height: 24px;
+  }
+  .voice-btn,
+  .send-btn {
+    width: 32px;
+    height: 32px;
+  }
+  .attach-btn,
+  .toggle-chips-btn {
+    padding: 5px;
+  }
+  .model-picker-chip {
+    padding: 5px 8px;
+    font-size: 12px;
+  }
 }
 
 .model-gauge-icon {

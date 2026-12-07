@@ -188,6 +188,7 @@ function run() {
   assert(js.includes('wrapTrailingLinkArrow'), 'mobile.js should wrap trailing external link arrows to prevent orphan line wraps');
   assert(css.includes('.link-tail-nowrap'), 'mobile.css should style .link-tail-nowrap');
   assert(css.includes('.task-in-progress-badge'), 'mobile.css should style .task-in-progress-badge');
+  assert(css.includes('flex: 1 1 0%;') && css.includes('min-width: 0;'), 'mobile.css should constrain .toolbar-left to prevent send button overflow');
 
   // PWA checks
   const manifestPath = path.join(__dirname, '../public/manifest.json');

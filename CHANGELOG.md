@@ -1,5 +1,12 @@
 # Session Manager Changelog
 
+## [v1.3.67] - 2026-12-07
+### 🎨 모바일 컴포저 툴바 전송 버튼 우측 잘림/정렬 오류 수정 (`public/mobile.css`)
+- **Flex 수축 및 오버플로우 방어**:
+  - `.toolbar-left`에 `flex: 1 1 0%; min-width: 0; overflow: hidden;` 적용, `.toolbar-right`에 `flex: 0 0 auto; flex-shrink: 0;` 적용
+  - `.model-picker-chip` 및 `.model-name-text`에 `min-width: 0; max-width: 100%;`를 지정해 좁은 모바일 화면에서도 모델명만 자연스럽게 줄어들고 우측 히스토리·음성·전송(`→`) 버튼이 화면 밖으로 밀려 잘리지 않도록 수정
+  - 480px 이하 모바일 화면용 컴팩트 간격/버튼 크기(`@media (max-width: 480px)`) 최적화
+
 ## [v1.3.66] - 2026-12-07
 ### 🐛 삭제된 세션 및 서브에이전트 `Unnamed Session` 잔류 버그 수정
 - **서브에이전트 및 고아 `.db` 파일 필터링 (`remote-sessions.py`)**:
