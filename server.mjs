@@ -1204,7 +1204,14 @@ export function createServer(options = {}) {
             }
             // The daemon delete is what removes it from the dashboard; only then
             // clear leftover files the session list is built from.
-            await daemonBridge.deleteConversation(cid);
+            try {
+              await daemonBridge.deleteConversation(cid);
+            } catch (daemonErr) {
+              const em = String(daemonErr && daemonErr.message || '');
+              if (!/not found|does not exist|unknown conversation/i.test(em)) {
+                throw daemonErr;
+              }
+            }
             execFileSync('python3', [path.join(__dirname, 'delete-session.py'), cid], { timeout: 10000 });
             sendJson(res, 200, { ok: true, cid });
           } catch (err) {

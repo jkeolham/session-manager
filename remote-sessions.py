@@ -46,23 +46,30 @@ def load_custom_titles():
 
 def get_all_titles():
     titles = {}
+    db_loaded = False
     if os.path.exists(DB_PATH):
         try:
             conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
             c = conn.cursor()
-            for cid, title, status, steps, not_idle, ltime in c.execute(
-                "SELECT conversation_id, title, status, step_count, not_fully_idle, last_modified_time FROM conversation_summaries"
+            for cid, title, status, steps, not_idle, ltime, parent_cid, depth, killed in c.execute(
+                "SELECT conversation_id, title, status, step_count, not_fully_idle, last_modified_time, "
+                "COALESCE(parent_conversation_id, ''), COALESCE(nesting_depth, 0), COALESCE(killed, 0) "
+                "FROM conversation_summaries"
             ):
-                if title:
-                    is_running = (status == "CASCADE_RUN_STATUS_RUNNING") or bool(not_idle)
-                    titles[cid] = {
-                        "title": title,
-                        "status": status,
-                        "steps": steps,
-                        "isRunning": is_running,
-                        "lastModified": ltime
-                    }
+                is_running = (status == "CASCADE_RUN_STATUS_RUNNING") or bool(not_idle)
+                titles[cid] = {
+                    "title": title or "",
+                    "status": status,
+                    "steps": steps,
+                    "isRunning": is_running,
+                    "lastModified": ltime,
+                    "parentConversationId": parent_cid or "",
+                    "nestingDepth": int(depth or 0),
+                    "killed": bool(killed),
+                    "inDb": True
+                }
             conn.close()
+            db_loaded = True
         except Exception:
             pass
 
@@ -71,22 +78,28 @@ def get_all_titles():
     for cid, ctitle in custom_titles.items():
         if cid in titles:
             titles[cid]["title"] = ctitle
+            titles[cid]["hasCustomTitle"] = True
         else:
             titles[cid] = {
                 "title": ctitle,
                 "status": "CASCADE_RUN_STATUS_IDLE",
                 "steps": 0,
                 "isRunning": False,
-                "lastModified": None
+                "lastModified": None,
+                "parentConversationId": "",
+                "nestingDepth": 0,
+                "killed": False,
+                "inDb": False,
+                "hasCustomTitle": True
             }
 
-    return titles
+    return titles, db_loaded
 
 def get_sessions():
     if not os.path.exists(CONV_DIR):
         return []
 
-    titles = get_all_titles()
+    titles, db_loaded = get_all_titles()
     sessions = []
     now = time.time()
     for fpath in glob.glob(f"{CONV_DIR}/*.db"):
@@ -98,15 +111,28 @@ def get_sessions():
         except OSError:
             continue
 
-        t_info = titles.get(cid, {})
-        title = t_info.get("title") or "Unnamed Session"
-        if not t_info.get("title") and size_kb < 500:
-            continue
+        t_info = titles.get(cid)
+        if t_info:
+            # 서브에이전트(자식 세션)는 최상위 세션 목록에서 제외
+            if (t_info.get("parentConversationId") or (t_info.get("nestingDepth") or 0) > 0) and not t_info.get("hasCustomTitle"):
+                continue
+            title = (t_info.get("title") or "").strip()
+            if not title and (now - mtime) > 60:
+                continue
+        else:
+            # summary DB에서 삭제된 고아 .db 파일은 목록에 되살리지 않음 (방금 생성된 60초 이내 세션만 예외)
+            if db_loaded or size_kb < 500:
+                if (now - mtime) > 60:
+                    continue
+            title = ""
+
+        if not title:
+            title = "Unnamed Session"
 
         dt = datetime.datetime.fromtimestamp(mtime).strftime("%m-%d %H:%M")
         time_ago = format_time_ago(mtime)
-        is_running = t_info.get("isRunning", False)
-        status = t_info.get("status", "CASCADE_RUN_STATUS_IDLE")
+        is_running = t_info.get("isRunning", False) if t_info else False
+        status = t_info.get("status", "CASCADE_RUN_STATUS_IDLE") if t_info else "CASCADE_RUN_STATUS_IDLE"
         # If DB marks as running but trajectory file has not been modified for > 120s, it is no longer actively running
         if (now - mtime) > 120:
             is_running = False
@@ -125,7 +151,7 @@ def get_sessions():
             "isRecent": is_recent,
             "status": status,
             "size_kb": size_kb,
-            "steps": t_info.get("steps", 0)
+            "steps": t_info.get("steps", 0) if t_info else 0
         })
 
     sessions.sort(key=lambda x: x["mtime"], reverse=True)
@@ -133,6 +159,8 @@ def get_sessions():
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "--titles":
-        print(json.dumps(get_all_titles(), ensure_ascii=False))
+        titles_map, _ = get_all_titles()
+        clean_titles = {cid: info for cid, info in titles_map.items() if info.get("title")}
+        print(json.dumps(clean_titles, ensure_ascii=False))
     else:
         print(json.dumps(get_sessions(), ensure_ascii=False))

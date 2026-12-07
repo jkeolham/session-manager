@@ -1,5 +1,12 @@
 # Session Manager Changelog
 
+## [v1.3.66] - 2026-12-07
+### 🐛 삭제된 세션 및 서브에이전트 `Unnamed Session` 잔류 버그 수정
+- **서브에이전트 및 고아 `.db` 파일 필터링 (`remote-sessions.py`)**:
+  - `parent_conversation_id` 또는 `nesting_depth > 0`인 서브에이전트 세션과 `conversation_summaries.db`에서 이미 삭제된 고아 `.db` 파일이 500KB 이상일 때 `Unnamed Session`으로 세션 목록에 남아있던 문제 해결
+- **고아 세션 삭제 시 로컬 정리 fallback (`server.mjs`)**:
+  - `POST /api/delete` 호출 시 데몬에 이미 해당 대화가 없어 `not found` 에러가 반환되더라도 `delete-session.py`로 잔여 로컬 파일을 정상 정리하도록 개선
+
 ## [v1.3.65] - 2026-12-06
 ### ⚡ 기준 agy 버전: v1.5.25 (Remote Control Web UI 개선사항 동기화)
 - **진행 중 `[/]` 태스크 마커 렌더링 개선 (`public/mobile.js`, `public/mobile.css`)**:
