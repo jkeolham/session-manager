@@ -379,15 +379,14 @@
     // 3-1. 진행 중 태스크 마커([/])를 loose 리스트 및 <details> 내부에서도 진행 중 배지로 변환
     parsed = parsed.replace(/<li>(\s*(?:<p>\s*)?)\[\/\]\s+/gi, '<li>$1<span class="task-in-progress-badge" title="진행 중" aria-label="진행 중">◐</span> ');
 
-    // 4. 수식 토큰 복원 (<p> 언래핑 및 함수형 콜백으로 수식 HTML 내 특수문자 보존)
-    mathTokens.forEach((tokenHtml, idx) => {
-      const tokenStr = `%%MATH_TOKEN_${idx}%%`;
-      const pWrapped = new RegExp(`<p>\\s*${tokenStr}\\s*<\\/p>`, 'g');
-      if (pWrapped.test(parsed)) {
-        parsed = parsed.replace(pWrapped, () => tokenHtml);
-      } else {
-        parsed = parsed.replace(tokenStr, () => tokenHtml);
-      }
+    // 4. 수식 토큰 복원 (단일 패스 매핑으로 11개 이상 블록에서도 인덱스 충돌/재치환 방지)
+    parsed = parsed.replace(/<p>\s*%%MATH_TOKEN_(\d+)%%\s*<\/p>/g, (m, idx) => {
+      const i = Number(idx);
+      return i < mathTokens.length ? mathTokens[i] : m;
+    });
+    parsed = parsed.replace(/%%MATH_TOKEN_(\d+)%%/g, (m, idx) => {
+      const i = Number(idx);
+      return i < mathTokens.length ? mathTokens[i] : m;
     });
 
     // 5. XSS 방어: DOMPurify로 최종 소독 (KaTeX MathML 태그 및 SVG 보존)
@@ -1525,7 +1524,7 @@
     const mainTitle = qCount > 1 ? `질문 (${qCount}개)` : (qData.questions[0]?.question || '질문');
 
     return `
-      <div class="question-card ${isPending ? 'pending' : 'answered'}" data-turn-index="${turnIndex || ''}" data-questions-count="${qCount}">
+      <div class="question-card ${isPending ? 'pending' : 'answered'}" data-turn-index="${turnIndex || ''}" data-questions-count="${qCount}" data-cid="${escapeHtml(currentSession?.cid || '')}">
         <div class="question-card-header">
           <div class="question-header-left">
             <span class="question-badge-icon">❓</span>
@@ -3752,12 +3751,18 @@
         summaryTexts.push(sections.length > 1 ? `Q${sIdx + 1}: ${selectedTexts.join(', ')}` : selectedTexts.join(', '));
       }
 
+      const cardCid = card.getAttribute('data-cid') || '';
+      if (cardCid && currentSession?.cid && cardCid !== currentSession.cid) {
+        showToast('세션이 전환되어 이전 대화의 질문 응답이 차단되었습니다.');
+        return;
+      }
+
       const turnIndex = Number(card.getAttribute('data-turn-index')) || null;
       submitBtn.disabled = true;
       submitBtn.innerHTML = '<span>전송 중...</span>';
 
       const isDaemon = currentSession && (currentSession.cid || (currentSession.name && (currentSession.name.startsWith('rc_') || currentSession.name.startsWith('agy_'))));
-      const targetCid = currentSession?.cid || (currentSession?.name ? currentSession.name.replace(/^(rc_|agy_)/, '') : '');
+      const targetCid = cardCid || currentSession?.cid || (currentSession?.name ? currentSession.name.replace(/^(rc_|agy_)/, '') : '');
 
       if (isDaemon && targetCid) {
         try {
@@ -3813,11 +3818,17 @@
         skipped: true
       }));
 
+      const cardCid = card.getAttribute('data-cid') || '';
+      if (cardCid && currentSession?.cid && cardCid !== currentSession.cid) {
+        showToast('세션이 전환되어 이전 대화의 질문 건너뛰기가 차단되었습니다.');
+        return;
+      }
+
       skipBtn.disabled = true;
       skipBtn.innerText = '건너뛰는 중...';
 
       const isDaemon = currentSession && (currentSession.cid || (currentSession.name && (currentSession.name.startsWith('rc_') || currentSession.name.startsWith('agy_'))));
-      const targetCid = currentSession?.cid || (currentSession?.name ? currentSession.name.replace(/^(rc_|agy_)/, '') : '');
+      const targetCid = cardCid || currentSession?.cid || (currentSession?.name ? currentSession.name.replace(/^(rc_|agy_)/, '') : '');
       const turnIndex = Number(card.getAttribute('data-turn-index')) || null;
 
       if (isDaemon && targetCid) {

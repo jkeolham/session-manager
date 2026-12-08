@@ -189,6 +189,8 @@ function run() {
   assert(css.includes('.link-tail-nowrap'), 'mobile.css should style .link-tail-nowrap');
   assert(css.includes('.task-in-progress-badge'), 'mobile.css should style .task-in-progress-badge');
   assert(css.includes('flex: 1 1 0%;') && css.includes('min-width: 0;'), 'mobile.css should constrain .toolbar-left to prevent send button overflow');
+  assert(js.includes('%%MATH_TOKEN_(\\d+)%%'), 'mobile.js should restore math tokens in single pass to avoid 11+ block collisions');
+  assert(js.includes("card.getAttribute('data-cid')"), 'mobile.js should isolate AskQuestion responses by conversation cid');
 
   // PWA checks
   const manifestPath = path.join(__dirname, '../public/manifest.json');
