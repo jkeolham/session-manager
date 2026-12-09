@@ -1,5 +1,13 @@
 # Session Manager Changelog
 
+## [v1.3.69] - 2026-12-10
+### ⚡ 기준 agy 버전: v1.5.27 (CLI 업데이트 및 UI 점검 동기화)
+- **`agy` CLI 업데이트**: `1.5.23` → `1.5.27` 바이너리 업데이트 완료
+- **권장 조치 가이드 3개 항목 점검 완료 (`public/mobile.js`)**:
+  - `AskQuestion`: 모바일 탭 상태 동기화(`syncQuestionOptionStates`) 및 다중 질문 배열·`data-cid` 세션 격리 정상 동작 확인
+  - 마크다운/KaTeX: 셸 변수(`$var/...`) 및 URL 오인 방지 정규식, `%%MATH_TOKEN_(\d+)%%` 단일 패스 치환 정상 유지 확인
+  - 코드 블록·클립보드: `copyCodeBlock`의 `codeEl.textContent` 기반 연속 빈 줄 및 들여쓰기 보존 정상 유지 확인
+
 ## [v1.3.68] - 2026-12-09
 ### ⚡ 기준 agy 버전: v1.5.26 (UI/인터랙션 개선사항 동기화)
 - **마크다운/수식 11개 이상 블록 치환 안전성 강화 (`public/mobile.js`)**:
