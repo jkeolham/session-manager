@@ -1,5 +1,32 @@
 const fs = require('fs');
 
+const MAX_INLINE_DISPLAY_BYTES = 65536; // 64 KiB cap aligned with agy v1.5.27
+
+/**
+ * Truncate overly large inline display payloads at a valid UTF-8 boundary
+ * so multi-megabyte tool/checkpoint outputs do not freeze the mobile browser.
+ */
+function capInlineText(str, maxBytes = MAX_INLINE_DISPLAY_BYTES) {
+  if (typeof str !== 'string') return str;
+  const buf = Buffer.from(str, 'utf8');
+  if (buf.length <= maxBytes) return str;
+  let end = maxBytes;
+  // Walk back past UTF-8 continuation bytes (10xxxxxx) to avoid splitting a codepoint
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) {
+    end--;
+  }
+  return buf.slice(0, end).toString('utf8') + '\n... [64 KiB 표시 상한으로 일부 생략됨]';
+}
+
+function capToolArgs(args) {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return args;
+  const out = {};
+  for (const [k, v] of Object.entries(args)) {
+    out[k] = typeof v === 'string' ? capInlineText(v) : v;
+  }
+  return out;
+}
+
 function cleanUserMessage(raw) {
   if (!raw) return '';
   let text = String(raw);
@@ -204,14 +231,14 @@ function parseTranscriptString(rawText, limit = 50, beforeIndex = null) {
             toolCalls.push({
               name: toolName,
               label,
-              args,
+              args: capToolArgs(args),
               status: tc.status || obj.status || 'DONE'
             });
           }
         }
 
         const content = obj.content || '';
-        const thinking = obj.thinking || null;
+        const thinking = obj.thinking ? capInlineText(obj.thinking) : null;
 
         // Extract interactive question data if present
         const subsequentItems = items.slice(i + 1);
@@ -243,7 +270,7 @@ function parseTranscriptString(rawText, limit = 50, beforeIndex = null) {
           role: 'assistant',
           content: '🗜️ 대화 컨텍스트가 요약·압축되었습니다.',
           toolCalls: [],
-          thinking: rawCheckpoint || null,
+          thinking: rawCheckpoint ? capInlineText(rawCheckpoint) : null,
           isCompactionCheckpoint: true,
           timestamp: obj.timestamp || obj.created_at || null
         });

@@ -1,8 +1,13 @@
 # Session Manager Changelog
 
 ## [v1.3.69] - 2026-12-10
-### ⚡ 기준 agy 버전: v1.5.27 (CLI 업데이트 및 UI 점검 동기화)
+### ⚡ 기준 agy 버전: v1.5.27 (CLI 업데이트 및 Web UI/안정성 동기화)
 - **`agy` CLI 업데이트**: `1.5.23` → `1.5.27` 바이너리 업데이트 완료
+- **인라인 도구 출력 및 사고과정 64 KiB 표시 상한 (`transcript-parser.js`)**:
+  - `agy v1.5.27`의 Remote Control 브라우저 뷰 64 KiB 표시 상한 동기화
+  - UTF-8 경계를 보존하는 `capInlineText()` 및 `capToolArgs()` 적용으로 수 MB짜리 도구 인자/출력으로 인한 모바일 브라우저 프리즈 방지(원본 트랜스크립트 무손실 유지)
+- **`/usage` 모달 리셋 시각 누락/비정상 포맷 방어 (`public/mobile.js`)**:
+  - `renderUsageContent()`에서 `displayName`, `buckets`, `remainingFraction`, `resetTime` 유효성 검사 및 안전한 fallback 표시
 - **권장 조치 가이드 3개 항목 점검 완료 (`public/mobile.js`)**:
   - `AskQuestion`: 모바일 탭 상태 동기화(`syncQuestionOptionStates`) 및 다중 질문 배열·`data-cid` 세션 격리 정상 동작 확인
   - 마크다운/KaTeX: 셸 변수(`$var/...`) 및 URL 오인 방지 정규식, `%%MATH_TOKEN_(\d+)%%` 단일 패스 치환 정상 유지 확인

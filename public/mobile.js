@@ -4849,27 +4849,34 @@
       html += `
         <div class="usage-group-card">
           <div class="usage-group-header">
-            <span class="usage-group-title">${escapeHtml(group.displayName)}</span>
+            <span class="usage-group-title">${escapeHtml(group.displayName || '모델 그룹')}</span>
             <span class="usage-group-desc">${escapeHtml(group.description || '')}</span>
           </div>
       `;
 
-      const buckets = group.buckets || [];
+      const buckets = Array.isArray(group.buckets) ? group.buckets : [];
       buckets.forEach(bucket => {
-        const rawFraction = typeof bucket.remainingFraction === 'number' ? bucket.remainingFraction : 1;
+        if (!bucket || typeof bucket !== 'object') return;
+        const rawFraction = typeof bucket.remainingFraction === 'number' && !Number.isNaN(bucket.remainingFraction)
+          ? bucket.remainingFraction
+          : 1;
         const percent = Math.max(0, Math.min(100, Math.round(rawFraction * 100)));
         const levelClass = percent >= 50 ? 'high' : (percent >= 20 ? 'mid' : 'low');
+        let resetInfo = '';
+        if (bucket.resetTime && !Number.isNaN(Date.parse(bucket.resetTime))) {
+          resetInfo = ` · 초기화: ${new Date(bucket.resetTime).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })}`;
+        }
 
         html += `
           <div class="usage-bucket-item">
             <div class="usage-bucket-row">
-              <span class="usage-bucket-name">${escapeHtml(bucket.displayName)}</span>
+              <span class="usage-bucket-name">${escapeHtml(bucket.displayName || '할당량')}</span>
               <span class="usage-bucket-percent ${levelClass}">${percent}% 남음</span>
             </div>
             <div class="usage-bar-track">
               <div class="usage-bar-fill ${levelClass}" style="width: ${percent}%;"></div>
             </div>
-            <div class="usage-bucket-desc">${escapeHtml(bucket.description || '')}</div>
+            <div class="usage-bucket-desc">${escapeHtml((bucket.description || '') + resetInfo)}</div>
           </div>
         `;
       });

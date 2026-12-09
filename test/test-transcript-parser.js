@@ -276,4 +276,20 @@ assert.strictEqual(compactParsed.turns[1].isCompactionCheckpoint, true);
 assert(compactParsed.turns[1].content.includes('압축'), 'CHECKPOINT turn should contain Korean compaction message');
 assert.strictEqual(compactParsed.turns[1].thinking, '# Resuming from a compaction\nSummary body');
 
+// 8. Test 64 KiB inline display cap on huge tool args & thinking (agy v1.5.27)
+const hugeStr = '가'.repeat(30000); // 90,000 bytes (> 64 KiB)
+const hugeJsonl = JSON.stringify({
+  step_index: 200,
+  source: 'MODEL',
+  type: 'PLANNER_RESPONSE',
+  status: 'DONE',
+  content: '요약 완료',
+  thinking: hugeStr,
+  tool_calls: [{ tool_name: 'write_file', args: { Content: hugeStr } }]
+});
+const hugeParsed = parseTranscriptString(hugeJsonl, 10);
+assert.strictEqual(hugeParsed.turns.length, 1);
+assert(hugeParsed.turns[0].thinking.includes('64 KiB 표시 상한'), 'Huge thinking should be capped at 64 KiB');
+assert(Buffer.byteLength(hugeParsed.turns[0].toolCalls[0].args.Content, 'utf8') < 66000, 'Huge tool arg should be capped near 64 KiB');
+
 console.log('✅ test-transcript-parser passed!');
