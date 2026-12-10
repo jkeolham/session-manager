@@ -1,5 +1,14 @@
 # Session Manager Changelog
 
+## [v1.3.71] - 2026-12-11
+### 🎨 모델 선택창 최신 모델 라인업 동기화 및 패밀리별 그룹화 (`public/mobile.js`, `daemon-bridge.js`, `public/index.html`)
+- **구버전 하드코딩 프리셋 제거**:
+  - `Gemini 3.8 Flash`, `Claude Sonnet 4.6`, `Claude Opus 4.6`, `GPT-OSS 120B`, `Gemini 4 Argon` 구버전 프리셋을 최신 라인업(`Gemini 4 Neon`, `Gemini 4 Carbon`, `Gemini 4 Hydrogen`, `Claude Opus 5.5`, `Claude Sonnet 5.5`)으로 전면 교체
+  - `localStorage`에 구버전 `selectedModelId`가 남아있을 경우 `/api/models` 응답의 기본 모델(`gemini-4-neon-high`)로 자동 마이그레이션
+- **범용 모델 패밀리 그룹화 및 Effort 변종 매핑**:
+  - `getModelBaseId()`, `findModelVariantForEffort()` 도입으로 `Low`/`Mid`/`High`/`XHigh`/`Max` 강도 선택에 맞춰 패밀리별 대표 1행만 깔끔하게 표시하고 실제 변종 ID를 자동 매칭
+  - `openModelPicker()` 오픈 시 `fetchServerModels()`를 호출해 항상 최신 데몬 모델 목록을 동기화
+
 ## [v1.3.70] - 2026-12-11
 ### ⚡ 기준 agy 버전: v1.5.28 (Web UI & 모델 쿼터·음성 딕테이션 개선사항 동기화)
 - **음성 딕테이션 이중 공백 방지 및 오류 분류 개선 (`public/mobile.js`)**:

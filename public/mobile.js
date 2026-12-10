@@ -4339,59 +4339,74 @@
 
   let availableModels = [
     {
-      id: 'gemini-3.8-flash-high',
-      displayName: 'Gemini 3.8 Flash',
+      id: 'gemini-4-neon-high',
+      displayName: 'Gemini 4 Neon (High)',
+      subLabel: 'New ⓘ',
+      chipLabel: 'Gemini 4 Neon (High)',
+      model: 'MODEL_PLACEHOLDER_M532',
+      isDefault: true,
+      disabled: false
+    },
+    {
+      id: 'gemini-4-carbon-high',
+      displayName: 'Gemini 4 Carbon (High)',
       subLabel: 'High',
-      chipLabel: 'Gemini 3.8 Flash High',
-      model: 'MODEL_PLACEHOLDER_M318',
+      chipLabel: 'Gemini 4 Carbon (High)',
+      model: 'MODEL_PLACEHOLDER_M427',
       disabled: false
     },
     {
-      id: 'claude-sonnet-4-6',
-      displayName: 'Claude Sonnet 4.6 (Thinking)',
-      subLabel: 'Notice ⓘ',
-      chipLabel: 'Claude Sonnet 4.6',
-      tagTitle: 'Notice',
-      tagDescription: 'Sonnet 5.5 is now available on paid Pro and Ultra plans.',
-      model: 'MODEL_PLACEHOLDER_M35',
+      id: 'gemini-4-hydrogen-high',
+      displayName: 'Gemini 4 Hydrogen (High)',
+      subLabel: 'High',
+      chipLabel: 'Gemini 4 Hydrogen (High)',
+      model: 'MODEL_PLACEHOLDER_M525',
       disabled: false
     },
     {
-      id: 'claude-opus-4-6-thinking',
-      displayName: 'Claude Opus 4.6 (Thinking)',
-      subLabel: 'Notice ⓘ',
-      chipLabel: 'Claude Opus 4.6',
-      tagTitle: 'Notice',
-      tagDescription: 'Opus 5.5 is now available on paid Pro and Ultra plans.',
-      model: 'MODEL_PLACEHOLDER_M26',
+      id: 'claude-opus-5-5-high',
+      displayName: 'Claude Opus 5.5 (High)',
+      subLabel: 'High',
+      chipLabel: 'Claude Opus 5.5 (High)',
+      model: 'MODEL_PLACEHOLDER_M402',
       disabled: false
     },
     {
-      id: 'gpt-oss-120b-medium',
-      displayName: 'GPT-OSS 120B (Medium)',
-      subLabel: 'Notice ⓘ',
-      chipLabel: 'GPT-OSS 120B',
-      tagTitle: 'Notice',
-      tagDescription: 'GPT-OSS will be removed on November 2, 2026.',
-      model: 'MODEL_OPENAI_GPT_OSS_120B_MEDIUM',
+      id: 'claude-sonnet-5-5-high',
+      displayName: 'Claude Sonnet 5.5 (High)',
+      subLabel: 'High',
+      chipLabel: 'Claude Sonnet 5.5 (High)',
+      model: 'MODEL_PLACEHOLDER_M405',
       disabled: false
-    },
-    {
-      id: 'gemini-4-argon-disabled',
-      displayName: 'Gemini 4 Argon',
-      subLabel: 'Unavailable ⓘ',
-      chipLabel: 'Gemini 4 Argon',
-      tagTitle: 'Unavailable',
-      tagDescription: 'Gemini 4 Argon is currently available to Ultra and paid Pro subscribers.',
-      model: 'MODEL_PLACEHOLDER_M421',
-      disabled: true
     }
   ];
 
-  let selectedModelId = localStorage.getItem(MODEL_STORAGE_KEY) || 'gemini-3.8-flash-high';
+  let selectedModelId = localStorage.getItem(MODEL_STORAGE_KEY) || 'gemini-4-neon-high';
+
+  function getModelBaseId(id) {
+    return String(id || '').replace(/-(low|medium|high|xhigh|max|thinking|disabled)$/i, '');
+  }
+
+  function findModelVariantForEffort(baseId, effort) {
+    const suffixMap = {
+      low: ['low'],
+      mid: ['medium', 'mid'],
+      high: ['high'],
+      xhigh: ['xhigh', 'high'],
+      max: ['max', 'xhigh', 'high']
+    };
+    const candidates = suffixMap[effort] || ['high'];
+    for (const suf of candidates) {
+      const found = availableModels.find(m => !m.disabled && m.id === `${baseId}-${suf}`);
+      if (found) return found;
+    }
+    return availableModels.find(m => !m.disabled && getModelBaseId(m.id) === baseId) || null;
+  }
 
   function getSelectedModel() {
-    return availableModels.find(m => m.id === selectedModelId) || availableModels[0];
+    return availableModels.find(m => m.id === selectedModelId)
+      || availableModels.find(m => m.isDefault && !m.disabled)
+      || availableModels[0];
   }
 
   function getEffortLabel(effort) {
@@ -4419,16 +4434,14 @@
     localStorage.setItem(EFFORT_STORAGE_KEY, selectedEffort);
     updateEffortControlUI();
 
-    // Gemini 3.8 계열인 경우 모델 ID도 effort에 맞춰 자동 동기화
-    if (selectedModelId.startsWith('gemini-3.8-flash')) {
-      if (effort === 'low') {
-        selectedModelId = 'gemini-3.8-flash-low';
-      } else if (effort === 'mid') {
-        selectedModelId = 'gemini-3.8-flash-medium';
-      } else {
-        selectedModelId = 'gemini-3.8-flash-high';
+    const current = getSelectedModel();
+    if (current) {
+      const baseId = getModelBaseId(current.id);
+      const variant = findModelVariantForEffort(baseId, effort);
+      if (variant) {
+        selectedModelId = variant.id;
+        localStorage.setItem(MODEL_STORAGE_KEY, selectedModelId);
       }
-      localStorage.setItem(MODEL_STORAGE_KEY, selectedModelId);
     }
 
     updateModelChipDisplay();
@@ -4440,14 +4453,8 @@
     if (!modelPickerName || !current) return;
 
     const effortLabel = getEffortLabel(selectedEffort);
-    let displayText = '';
-    if (current.id.startsWith('gemini-3.8-flash')) {
-      displayText = `Gemini 3.8 Flash ${effortLabel}`;
-    } else if (current.displayName.includes('Claude') || current.displayName.includes('GPT')) {
-      displayText = `${current.displayName.replace(/ \(.*?\)/, '')} (${effortLabel})`;
-    } else {
-      displayText = current.chipLabel || `${current.displayName} ${current.subLabel || ''}`.trim();
-    }
+    const cleanName = current.displayName.replace(/ \((Low|Medium|High|XHigh|Max|Thinking)\)/gi, '').trim();
+    const displayText = `${cleanName} (${effortLabel})`;
     modelPickerName.innerText = displayText;
     if (drawerModelName) {
       drawerModelName.innerText = displayText;
@@ -4457,6 +4464,7 @@
   function openModelPicker() {
     updateEffortControlUI();
     renderModelList();
+    fetchServerModels();
     if (modelPickerSheet) {
       modelPickerSheet.classList.add('visible');
       modelPickerSheet.classList.add('open');
@@ -4482,38 +4490,31 @@
     if (!modelSheetList) return;
     modelSheetList.innerHTML = '';
 
-    // Gemini 3.8 계열은 현재 선택된 effort 버전에 매칭
-    const currentActiveBase = selectedModelId.startsWith('gemini-3.8-flash')
-      ? 'gemini-3.8-flash'
-      : selectedModelId;
+    const currentActiveBase = getModelBaseId(selectedModelId);
+    const seenBases = new Set();
 
     availableModels.forEach(m => {
-      // Gemini 3.8 flash 하위 변종(low/medium)은 메인 목록에서 중복 표시하지 않고 하나로 통합 렌더링
-      if (m.id === 'gemini-3.8-flash-medium' || m.id === 'gemini-3.8-flash-low') {
-        return;
-      }
+      const baseId = getModelBaseId(m.id);
+      if (seenBases.has(baseId)) return;
+      seenBases.add(baseId);
 
-      const isCurrentActive = m.id.startsWith('gemini-3.8-flash')
-        ? currentActiveBase === 'gemini-3.8-flash'
-        : m.id === selectedModelId;
+      const isCurrentActive = baseId === currentActiveBase;
+      const effectiveModel = findModelVariantForEffort(baseId, selectedEffort) || m;
 
       const itemEl = document.createElement('div');
-      itemEl.className = `model-item ${isCurrentActive ? 'active' : ''} ${m.disabled ? 'disabled' : ''}`;
+      itemEl.className = `model-item ${isCurrentActive ? 'active' : ''} ${effectiveModel.disabled ? 'disabled' : ''}`;
 
       let badgeHtml = '';
-      if (m.id.startsWith('gemini-3.8-flash')) {
+      if (effectiveModel.tagTitle) {
+        badgeHtml = `<span class="model-item-badge">${escapeHtml(effectiveModel.subLabel || effectiveModel.tagTitle)}</span>`;
+      } else {
         badgeHtml = `<span class="model-item-sub">${getEffortLabel(selectedEffort)}</span>`;
-      } else if (m.subLabel) {
-        if (m.subLabel === 'High' || m.subLabel === 'Medium' || m.subLabel === 'Low') {
-          badgeHtml = `<span class="model-item-sub">${escapeHtml(m.subLabel)}</span>`;
-        } else {
-          badgeHtml = `<span class="model-item-badge">${escapeHtml(m.subLabel)}</span>`;
-        }
       }
 
+      const cleanTitle = effectiveModel.displayName.replace(/ \((Low|Medium|High|XHigh|Max|Thinking)\)/gi, '').trim();
       itemEl.innerHTML = `
         <div class="model-item-main">
-          <span class="model-item-name">${escapeHtml(m.displayName.replace(/ \((High|Medium|Low)\)/, ''))}</span>
+          <span class="model-item-name">${escapeHtml(cleanTitle)}</span>
           ${badgeHtml}
         </div>
         <div class="model-item-actions">
@@ -4526,19 +4527,9 @@
         </div>
       `;
 
-      if (!m.disabled) {
+      if (!effectiveModel.disabled) {
         itemEl.addEventListener('click', () => {
-          if (m.id.startsWith('gemini-3.8-flash')) {
-            if (selectedEffort === 'low') {
-              selectedModelId = 'gemini-3.8-flash-low';
-            } else if (selectedEffort === 'mid') {
-              selectedModelId = 'gemini-3.8-flash-medium';
-            } else {
-              selectedModelId = 'gemini-3.8-flash-high';
-            }
-          } else {
-            selectedModelId = m.id;
-          }
+          selectedModelId = effectiveModel.id;
           localStorage.setItem(MODEL_STORAGE_KEY, selectedModelId);
           updateModelChipDisplay();
           renderModelList();
@@ -4560,6 +4551,13 @@
             ...m,
             chipLabel: m.chipLabel || `${m.displayName} ${m.subLabel || ''}`.trim()
           }));
+          if (!availableModels.some(m => m.id === selectedModelId)) {
+            const def = availableModels.find(m => m.isDefault && !m.disabled) || availableModels[0];
+            if (def) {
+              selectedModelId = def.id;
+              localStorage.setItem(MODEL_STORAGE_KEY, selectedModelId);
+            }
+          }
           updateModelChipDisplay();
           renderModelList();
         }

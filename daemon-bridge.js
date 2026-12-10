@@ -79,51 +79,45 @@ async function respondToInteraction(cid, responses, stepIndex = null, cancelled 
   return request('POST', '/respond-interaction', payload);
 }
 
-// Default recommended models aligned with Antigravity 2.0
+// Default recommended models aligned with latest Antigravity daemon
 const FALLBACK_MODELS = [
   {
-    id: 'gemini-3.8-flash-high',
-    displayName: 'Gemini 3.8 Flash',
-    subLabel: 'High',
-    model: 'MODEL_PLACEHOLDER_M318',
+    id: 'gemini-4-neon-high',
+    displayName: 'Gemini 4 Neon (High)',
+    subLabel: 'New ⓘ',
+    tagTitle: 'New',
+    tagDescription: 'For most deep reasoning and complex problems',
+    model: 'MODEL_PLACEHOLDER_M532',
     isDefault: true,
     disabled: false
   },
   {
-    id: 'claude-sonnet-4-6',
-    displayName: 'Claude Sonnet 4.6 (Thinking)',
-    subLabel: 'Notice ⓘ',
-    tagTitle: 'Notice',
-    tagDescription: 'Sonnet 5.5 is now available on paid Pro and Ultra plans. Third-party model access will no longer be available on your current plan starting on November 2, 2026.',
-    model: 'MODEL_PLACEHOLDER_M35',
+    id: 'gemini-4-carbon-high',
+    displayName: 'Gemini 4 Carbon (High)',
+    subLabel: 'High',
+    model: 'MODEL_PLACEHOLDER_M427',
     disabled: false
   },
   {
-    id: 'claude-opus-4-6-thinking',
-    displayName: 'Claude Opus 4.6 (Thinking)',
-    subLabel: 'Notice ⓘ',
-    tagTitle: 'Notice',
-    tagDescription: 'Opus 5.5 is now available on paid Pro and Ultra plans. Third-party model access will no longer be available on your current plan starting on November 2, 2026.',
-    model: 'MODEL_PLACEHOLDER_M26',
+    id: 'gemini-4-hydrogen-high',
+    displayName: 'Gemini 4 Hydrogen (High)',
+    subLabel: 'High',
+    model: 'MODEL_PLACEHOLDER_M525',
     disabled: false
   },
   {
-    id: 'gpt-oss-120b-medium',
-    displayName: 'GPT-OSS 120B (Medium)',
-    subLabel: 'Notice ⓘ',
-    tagTitle: 'Notice',
-    tagDescription: 'GPT-OSS will be removed from Antigravity on November 2, 2026.',
-    model: 'MODEL_OPENAI_GPT_OSS_120B_MEDIUM',
+    id: 'claude-opus-5-5-high',
+    displayName: 'Claude Opus 5.5 (High)',
+    subLabel: 'High',
+    model: 'MODEL_PLACEHOLDER_M402',
     disabled: false
   },
   {
-    id: 'gemini-4-argon-disabled',
-    displayName: 'Gemini 4 Argon',
-    subLabel: 'Unavailable ⓘ',
-    tagTitle: 'Unavailable',
-    tagDescription: 'Gemini 4 Argon is currently available to Ultra and paid Pro plan subscribers.',
-    model: 'MODEL_PLACEHOLDER_M421',
-    disabled: true
+    id: 'claude-sonnet-5-5-high',
+    displayName: 'Claude Sonnet 5.5 (High)',
+    subLabel: 'High',
+    model: 'MODEL_PLACEHOLDER_M405',
+    disabled: false
   }
 ];
 
@@ -158,7 +152,7 @@ async function getAvailableModels() {
           supportsThinking: !!m.supportsThinking,
           thinkingBudget: m.thinkingBudget ?? null,
           quotaInfo: m.quotaInfo || null,
-          isDefault: mid === (res?.response?.defaultAgentModelId || 'gemini-3.8-flash-high'),
+          isDefault: mid === (res?.response?.defaultAgentModelId || 'gemini-4-neon-high'),
           disabled
         };
       });

@@ -193,6 +193,8 @@ function run() {
   assert(js.includes("card.getAttribute('data-cid')"), 'mobile.js should isolate AskQuestion responses by conversation cid');
   assert(js.includes('할당량 정보 없음'), 'mobile.js should handle missing quota remainingFraction without showing 0% or 100%');
   assert(js.includes("errCode === 'audio-capture'"), 'mobile.js should distinguish voice audio-capture and network errors');
+  assert(js.includes('getModelBaseId') && js.includes('findModelVariantForEffort'), 'mobile.js should group model families and map effort variants');
+  assert(!js.includes('Gemini 3.8 Flash'), 'mobile.js should not contain legacy Gemini 3.8 Flash preset');
 
   // PWA checks
   const manifestPath = path.join(__dirname, '../public/manifest.json');
