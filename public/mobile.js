@@ -4857,11 +4857,10 @@
       const buckets = Array.isArray(group.buckets) ? group.buckets : [];
       buckets.forEach(bucket => {
         if (!bucket || typeof bucket !== 'object') return;
-        const rawFraction = typeof bucket.remainingFraction === 'number' && !Number.isNaN(bucket.remainingFraction)
-          ? bucket.remainingFraction
-          : 1;
-        const percent = Math.max(0, Math.min(100, Math.round(rawFraction * 100)));
-        const levelClass = percent >= 50 ? 'high' : (percent >= 20 ? 'mid' : 'low');
+        const hasFraction = typeof bucket.remainingFraction === 'number' && !Number.isNaN(bucket.remainingFraction);
+        const percent = hasFraction ? Math.max(0, Math.min(100, Math.round(bucket.remainingFraction * 100))) : null;
+        const levelClass = percent === null ? 'mid' : (percent >= 50 ? 'high' : (percent >= 20 ? 'mid' : 'low'));
+        const percentLabel = percent === null ? '할당량 정보 없음' : `${percent}% 남음`;
         let resetInfo = '';
         if (bucket.resetTime && !Number.isNaN(Date.parse(bucket.resetTime))) {
           resetInfo = ` · 초기화: ${new Date(bucket.resetTime).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })}`;
@@ -4871,11 +4870,12 @@
           <div class="usage-bucket-item">
             <div class="usage-bucket-row">
               <span class="usage-bucket-name">${escapeHtml(bucket.displayName || '할당량')}</span>
-              <span class="usage-bucket-percent ${levelClass}">${percent}% 남음</span>
+              <span class="usage-bucket-percent ${levelClass}">${percentLabel}</span>
             </div>
+            ${percent !== null ? `
             <div class="usage-bar-track">
               <div class="usage-bar-fill ${levelClass}" style="width: ${percent}%;"></div>
-            </div>
+            </div>` : ''}
             <div class="usage-bucket-desc">${escapeHtml((bucket.description || '') + resetInfo)}</div>
           </div>
         `;
@@ -5062,17 +5062,21 @@
       };
 
       recognition.onresult = (event) => {
-        let interim = '';
-        finalTranscript = '';
+        const finalParts = [];
+        const interimParts = [];
         for (let i = 0; i < event.results.length; ++i) {
+          const seg = (event.results[i][0]?.transcript || '').trim();
+          if (!seg) continue;
           if (event.results[i].isFinal) {
-            finalTranscript += event.results[i][0].transcript;
+            finalParts.push(seg);
           } else {
-            interim += event.results[i][0].transcript;
+            interimParts.push(seg);
           }
         }
-        const currentSpoken = (finalTranscript + ' ' + interim).trim();
-        const separator = (textBeforeRecording && !textBeforeRecording.endsWith(' ')) ? ' ' : '';
+        finalTranscript = finalParts.join(' ');
+        const interim = interimParts.join(' ');
+        const currentSpoken = [finalTranscript, interim].filter(Boolean).join(' ').replace(/\s{2,}/g, ' ').trim();
+        const separator = (textBeforeRecording && currentSpoken && !/\s$/.test(textBeforeRecording)) ? ' ' : '';
         composerInput.value = textBeforeRecording ? (textBeforeRecording + separator + currentSpoken) : currentSpoken;
         composerInput.style.height = 'auto';
         composerInput.style.height = Math.min(composerInput.scrollHeight, 160) + 'px';
@@ -5081,10 +5085,15 @@
       };
 
       recognition.onerror = (event) => {
-        if (event.error === 'not-allowed') {
-          showToast('음성 인식 오류: 마이크 접근 권한이 거부되었습니다.');
-        } else if (event.error && event.error !== 'aborted' && event.error !== 'no-speech') {
-          showToast(`음성 인식 오류: ${event.error}`);
+        const errCode = event && event.error ? String(event.error) : '';
+        if (errCode === 'not-allowed' || errCode === 'service-not-allowed') {
+          showToast('음성 인식 오류: 브라우저 마이크 접근 권한이 거부되었습니다.');
+        } else if (errCode === 'audio-capture') {
+          showToast('음성 인식 오류: 연결된 마이크 장치를 찾을 수 없습니다.');
+        } else if (errCode === 'network') {
+          showToast('음성 인식 오류: 네트워크 연결을 확인해 주세요.');
+        } else if (errCode && errCode !== 'aborted' && errCode !== 'no-speech') {
+          showToast(`음성 인식 오류: ${errCode}`);
         }
         stopVoiceRecording(true);
       };

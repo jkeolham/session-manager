@@ -1,5 +1,16 @@
 # Session Manager Changelog
 
+## [v1.3.70] - 2026-12-11
+### ⚡ 기준 agy 버전: v1.5.28 (Web UI & 모델 쿼터·음성 딕테이션 개선사항 동기화)
+- **음성 딕테이션 이중 공백 방지 및 오류 분류 개선 (`public/mobile.js`)**:
+  - `agy v1.5.28`의 딕테이션 휴지 후 이중 공백 삽입 방지 및 오류 분류 개선 동기화
+  - `onresult` 세그먼트별 `.trim()` 병합 및 `\s{2,}` 정규화로 이중 공백 제거, `onerror`에서 `not-allowed` / `audio-capture` / `network` 오류 구분 안내
+- **쿼터 잔량 누락 시 오표기 방지 (`public/mobile.js`)**:
+  - `agy v1.5.28`의 `remainingFraction` 누락 시 `"quota info unavailable"` 표기 동기화
+  - `renderUsageContent()`에서 `remainingFraction` 누락 시 `100%`/`0%` 대신 `"할당량 정보 없음"`으로 명확히 표기
+- **장식 기호 복사 제외 (`public/mobile.css`)**:
+  - `.external-link-arrow` 및 `.task-in-progress-badge`에 `user-select: none` 적용으로 본문 드래그 복사 시 장식 기호 혼입 방지
+
 ## [v1.3.69] - 2026-12-10
 ### ⚡ 기준 agy 버전: v1.5.27 (CLI 업데이트 및 Web UI/안정성 동기화)
 - **`agy` CLI 업데이트**: `1.5.23` → `1.5.27` 바이너리 업데이트 완료

@@ -1096,6 +1096,7 @@ a:hover code,
   opacity: 0.82;
   vertical-align: baseline;
   text-decoration: none;
+  user-select: none;
 }
 
 /* agy v1.5.25: loose 리스트 및 <details> 내 [/] 진행 중 태스크 배지 */
@@ -1113,6 +1114,7 @@ a:hover code,
   background: rgba(124, 172, 248, 0.16);
   border: 1px solid rgba(124, 172, 248, 0.45);
   vertical-align: middle;
+  user-select: none;
 }
 
 .message.user .bubble a code {
