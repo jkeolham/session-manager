@@ -1,5 +1,13 @@
 # Session Manager Changelog
 
+## [v1.3.72] - 2026-12-13
+### ⚡ 기준 agy 버전: v1.5.30 (v1.5.29 ~ v1.5.30 Web UI & 쿼터·첨부파일 개선사항 동기화)
+- **클라이언트 첨부파일 크기 상한 `8 MiB` 일치화 (`public/mobile.js`)**:
+  - `agy v1.5.29`의 `8 MiB` 첨부 상한 동기화 (오디오 클립 제외, 초과 시 파일 읽기 전 즉시 차단 및 토스트 안내)
+- **`/usage` 개수 기반 잔량(`remainingAmount`) 및 정보성 그룹 표기 개선 (`public/mobile.js`)**:
+  - `agy v1.5.29 ~ v1.5.30`의 쿼터 표시 개선 동기화
+  - `remainingFraction` 없이 `remainingAmount`만 있는 버킷은 `"<N> 남음"`으로 표기하고, 버킷이 없는 정보성 그룹도 설명을 그대로 노출하도록 보완
+
 ## [v1.3.71] - 2026-12-11
 ### 🎨 모델 선택창 최신 모델 라인업 동기화 및 패밀리별 그룹화 (`public/mobile.js`, `daemon-bridge.js`, `public/index.html`)
 - **구버전 하드코딩 프리셋 제거**:

@@ -195,6 +195,8 @@ function run() {
   assert(js.includes("errCode === 'audio-capture'"), 'mobile.js should distinguish voice audio-capture and network errors');
   assert(js.includes('getModelBaseId') && js.includes('findModelVariantForEffort'), 'mobile.js should group model families and map effort variants');
   assert(!js.includes('Gemini 3.8 Flash'), 'mobile.js should not contain legacy Gemini 3.8 Flash preset');
+  assert(js.includes('MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024'), 'mobile.js should enforce 8 MiB attachment limit aligned with agy v1.5.29');
+  assert(js.includes('bucket.remainingAmount'), 'mobile.js should display count-based remainingAmount quotas');
 
   // PWA checks
   const manifestPath = path.join(__dirname, '../public/manifest.json');

@@ -2379,9 +2379,11 @@
       const files = Array.from(e.target.files || []);
       if (files.length === 0) return;
 
+      const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024; // agy v1.5.29: 8 MiB client-side cap
       for (const f of files) {
-        if (f.size > 25 * 1024 * 1024) {
-          alert(`파일 크기가 너무 큽니다 (25MB 제한): ${f.name}`);
+        const isAudioClip = (f.type || '').startsWith('audio/');
+        if (!isAudioClip && f.size > MAX_ATTACHMENT_BYTES) {
+          showToast(`첨부 파일 크기가 8 MiB 제한을 초과했습니다: ${f.name}`);
           continue;
         }
         try {
@@ -4853,12 +4855,18 @@
       `;
 
       const buckets = Array.isArray(group.buckets) ? group.buckets : [];
+      if (buckets.length === 0 && group.description) {
+        html += `<div class="usage-bucket-desc" style="padding-top: 4px;">${escapeHtml(group.description)}</div>`;
+      }
       buckets.forEach(bucket => {
         if (!bucket || typeof bucket !== 'object') return;
         const hasFraction = typeof bucket.remainingFraction === 'number' && !Number.isNaN(bucket.remainingFraction);
+        const hasAmount = typeof bucket.remainingAmount === 'number' && !Number.isNaN(bucket.remainingAmount);
         const percent = hasFraction ? Math.max(0, Math.min(100, Math.round(bucket.remainingFraction * 100))) : null;
         const levelClass = percent === null ? 'mid' : (percent >= 50 ? 'high' : (percent >= 20 ? 'mid' : 'low'));
-        const percentLabel = percent === null ? '할당량 정보 없음' : `${percent}% 남음`;
+        const percentLabel = percent !== null
+          ? `${percent}% 남음`
+          : (hasAmount ? `${bucket.remainingAmount} 남음` : '할당량 정보 없음');
         let resetInfo = '';
         if (bucket.resetTime && !Number.isNaN(Date.parse(bucket.resetTime))) {
           resetInfo = ` · 초기화: ${new Date(bucket.resetTime).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })}`;
