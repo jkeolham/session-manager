@@ -1,5 +1,10 @@
 # Session Manager Changelog
 
+## [v1.3.78] - 2026-12-13
+### 🐛 `POST /api/models/apply-all` TDZ 초기화 오류 긴급 핫픽스 (`server.mjs`)
+- `GLOBAL_MODEL_OVERRIDE_PATH` 상수 선언을 `server.mjs` 최상단으로 이동해 `/api/models/apply-all` 호출 시 발생하던 `Cannot access 'GLOBAL_MODEL_OVERRIDE_PATH' before initialization` 오류 해결
+- `test/test-server-api.js`에 `/api/models/apply-all` 유효 페이로드 `200 OK` 회귀 테스트 추가
+
 ## [v1.3.77] - 2026-12-13
 ### 🤖 홈 화면: 모든 세션 모델 일괄 교체 기능 추가 (`public/index.html`, `public/mobile.js`, `public/mobile.css`, `server.mjs`, `bridge/bridge.py`, `remote-sessions.py`)
 - **홈 화면 일괄 교체 UI (`#empty-state`)**:

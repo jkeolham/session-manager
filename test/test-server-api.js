@@ -1,5 +1,7 @@
 const http = require('http');
 const assert = require('assert');
+const fs = require('fs');
+const nodePath = require('path');
 
 // test-server-api.js
 
@@ -69,13 +71,38 @@ async function run() {
     const slashData = JSON.parse(resSlash.body);
     assert(Array.isArray(slashData.commands), 'slashData.commands should be an array');
 
-    // 1f. POST /api/models/apply-all validation (invalid model -> 400)
+    // 1f. POST /api/models/apply-all validation (invalid model -> 400) & valid 200
     const resApplyInvalid = await request('/api/models/apply-all', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ modelId: '', model: 'invalid' }),
     });
     assert.strictEqual(resApplyInvalid.status, 400, 'POST /api/models/apply-all with invalid model should return 400');
+
+    const overrideFile = nodePath.join(__dirname, '../data/global_model_override.json');
+    const prevOverrideRaw = fs.existsSync(overrideFile) ? fs.readFileSync(overrideFile, 'utf-8') : null;
+    try {
+      const resApplyValid = await request('/api/models/apply-all', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          modelId: 'gemini-4-hydrogen-medium',
+          model: 'MODEL_PLACEHOLDER_M526',
+          displayName: 'Gemini 4 Hydrogen (Medium)',
+          effort: 'mid'
+        }),
+      });
+      assert.strictEqual(resApplyValid.status, 200, 'POST /api/models/apply-all with valid model should return 200');
+      const applyData = JSON.parse(resApplyValid.body);
+      assert(applyData.ok, 'applyData.ok should be true');
+      assert.strictEqual(applyData.applied.model, 'MODEL_PLACEHOLDER_M526');
+    } finally {
+      if (prevOverrideRaw !== null) {
+        fs.writeFileSync(overrideFile, prevOverrideRaw, 'utf-8');
+      } else if (fs.existsSync(overrideFile)) {
+        fs.unlinkSync(overrideFile);
+      }
+    }
 
     // 2. GET /api/transcript with missing query params -> 400
     const resInvalid = await request('/api/transcript');

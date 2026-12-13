@@ -18,6 +18,7 @@ const daemonBridge = require('./daemon-bridge.js');
 
 const execFileAsync = promisify(execFile);
 const TELEMETRY_COLLECTOR_PY = path.join(__dirname, 'telemetry_collector.py');
+const GLOBAL_MODEL_OVERRIDE_PATH = path.join(__dirname, 'data', 'global_model_override.json');
 const DASHBOARD_CACHE_TTL_MS = 3000;
 const DASHBOARD_REFRESH_COOLDOWN_MS = 2000;
 const DASHBOARD_ALLOWED_RANGES = new Set(['1h', '6h', '24h']);
@@ -955,8 +956,6 @@ export function createServer(options = {}) {
         });
         return;
       }
-
-const GLOBAL_MODEL_OVERRIDE_PATH = path.join(__dirname, 'data', 'global_model_override.json');
 
 function readGlobalModelOverride() {
   try {
