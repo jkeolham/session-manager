@@ -1,0 +1,268 @@
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+import telemetry_collector as tc
+
+
+class TestTelemetryCollector(unittest.TestCase):
+    def test_incremental_agy_transcript_and_truncation_reset(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "transcript.jsonl"
+            lines = [
+                json.dumps({"type": "USER_INPUT", "content": "hi"}),
+                json.dumps({
+                    "type": "PLANNER_RESPONSE",
+                    "input_tokens": 100,
+                    "cache_read_tokens": 400,
+                    "output_tokens": 50,
+                }),
+            ]
+            p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+            entry, m1 = tc.parse_agy_transcript_incremental(str(p), {})
+            self.assertEqual(m1["input_tokens"], 100)
+            self.assertEqual(m1["cache_read_tokens"], 400)
+            self.assertEqual(m1["output_tokens"], 50)
+            self.assertEqual(m1["context_tokens"], 500)
+
+            with p.open("a", encoding="utf-8") as f:
+                f.write(json.dumps({
+                    "type": "PLANNER_RESPONSE",
+                    "input_tokens": 200,
+                    "cache_read_tokens": 800,
+                    "output_tokens": 80,
+                }) + "\n")
+                f.write('{"type": "PLANNER_RESPONSE", "broken": ')
+
+            entry2, m2 = tc.parse_agy_transcript_incremental(str(p), entry)
+            self.assertEqual(m2["input_tokens"], 300)
+            self.assertEqual(m2["cache_read_tokens"], 1200)
+            self.assertEqual(m2["output_tokens"], 130)
+            self.assertEqual(m2["context_tokens"], 1000)
+
+            p.write_text(
+                json.dumps({
+                    "type": "PLANNER_RESPONSE",
+                    "input_tokens": 10,
+                    "cache_read_tokens": 20,
+                    "output_tokens": 5,
+                }) + "\n",
+                encoding="utf-8",
+            )
+            entry3, m3 = tc.parse_agy_transcript_incremental(str(p), entry2)
+            self.assertEqual(m3["input_tokens"], 10)
+            self.assertEqual(m3["context_tokens"], 30)
+
+    def test_claude_and_codex_parsers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cl = Path(tmp) / "claude.jsonl"
+            cl.write_text(
+                json.dumps({
+                    "message": {
+                        "model": "claude-sonnet-4-6",
+                        "usage": {
+                            "input_tokens": 50,
+                            "cache_read_input_tokens": 150,
+                            "output_tokens": 25,
+                        },
+                    }
+                }) + "\n",
+                encoding="utf-8",
+            )
+            _, cm = tc.parse_claude_jsonl_incremental(str(cl), {})
+            self.assertEqual(cm["input_tokens"], 50)
+            self.assertEqual(cm["cache_read_tokens"], 150)
+            self.assertEqual(cm["output_tokens"], 25)
+            self.assertEqual(cm["context_tokens"], 200)
+            self.assertEqual(cm["model"], "claude-sonnet-4-6")
+
+            cx = Path(tmp) / "codex.jsonl"
+            cx.write_text(
+                json.dumps({
+                    "type": "event_msg",
+                    "payload": {
+                        "type": "token_count",
+                        "info": {
+                            "total_token_usage": {
+                                "input_tokens": 1000,
+                                "cached_input_tokens": 800,
+                                "output_tokens": 120,
+                            },
+                            "last_token_usage": {
+                                "input_tokens": 300,
+                                "cached_input_tokens": 200,
+                            },
+                            "model_context_window": 200000,
+                        },
+                    },
+                }) + "\n",
+                encoding="utf-8",
+            )
+            _, xm = tc.parse_codex_jsonl_incremental(str(cx), {})
+            self.assertEqual(xm["input_tokens"], 1000)
+            self.assertEqual(xm["cache_read_tokens"], 800)
+            self.assertEqual(xm["output_tokens"], 120)
+            self.assertEqual(xm["context_tokens"], 500)
+            self.assertEqual(xm["context_limit"], 200000)
+
+    def test_free_llm_status_aggregation_and_secret_redaction(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            env_path = tmp_path / "free_keys.env"
+            env_path.write_text(
+                "\n".join([
+                    "USE_FREE_LLM=true",
+                    "GEMINI_API_KEY=AIzaSECRET_KEY_VALUE_DO_NOT_LEAK",
+                    "GROQ_API_KEY=gsk_SECRET_GROQ_DO_NOT_LEAK",
+                    "OPENROUTER_API_KEY=sk-or-SECRET_OR_DO_NOT_LEAK",
+                    "NVIDIA_NIM_API_KEY=nvapi-SECRET_NIM_DO_NOT_LEAK",
+                    "GROQ_MODEL=qwen/qwen3.8-27b",
+                ]),
+                encoding="utf-8",
+            )
+
+            now = 1700000000
+            usage_path = tmp_path / "usage.jsonl"
+            usage_path.write_text(
+                "\n".join([
+                    json.dumps({
+                        "ts": now - 60,
+                        "provider": "gemini",
+                        "model": "gemini-3.5-flash-lite",
+                        "ok": False,
+                        "httpStatus": 429,
+                        "inputTokens": 0,
+                        "outputTokens": 0,
+                        "totalTokens": 0,
+                        "rateLimit": {},
+                    }),
+                    json.dumps({
+                        "ts": now - 30,
+                        "provider": "groq",
+                        "model": "qwen/qwen3.8-27b",
+                        "ok": True,
+                        "httpStatus": 200,
+                        "inputTokens": 120,
+                        "outputTokens": 80,
+                        "totalTokens": 200,
+                        "rateLimit": {
+                            "limitRequests": 1000,
+                            "remainingRequests": 995,
+                            "resetRequests": "12s",
+                            "limitTokens": 6000,
+                            "remainingTokens": 5800,
+                            "resetTokens": "2s",
+                        },
+                    }),
+                    '{"broken_line": ',
+                ]) + "\n",
+                encoding="utf-8",
+            )
+
+            casual_path = tmp_path / "casual_quota.json"
+            casual_path.write_text(json.dumps({"date": "2023-11-15", "used": 3}), encoding="utf-8")
+            probe_cache_path = tmp_path / "free_llm_probe_cache.json"
+
+            calls = []
+
+            def fake_http_get(url, headers, timeout):
+                calls.append(url)
+                if "openrouter.ai/api/v1/key" in url:
+                    return 200, {
+                        "data": {
+                            "usage": 0.0,
+                            "usage_daily": 0.0,
+                            "usage_monthly": 0.0,
+                            "limit": 10.0,
+                            "limit_remaining": 10.0,
+                            "is_free_tier": True,
+                            "rate_limit": {"requests": 20, "interval": "10s"},
+                        }
+                    }
+                return 200, {"data": []}
+
+            res1 = tc.collect_free_llm_status(
+                env_path=env_path,
+                usage_log_path=usage_path,
+                probe_cache_path=probe_cache_path,
+                casual_quota_path=casual_path,
+                refresh_probes=False,
+                http_get_fn=fake_http_get,
+                now_ts=now,
+            )
+            self.assertTrue(res1["enabled"])
+            self.assertEqual(len(calls), 4)
+            by_id = {p["id"]: p for p in res1["providers"]}
+            self.assertEqual(by_id["openrouter"]["sourceType"], "measured")
+            self.assertEqual(by_id["openrouter"]["remainingLimit"], 10.0)
+            self.assertEqual(by_id["groq"]["sourceType"], "header_cached")
+            self.assertEqual(by_id["groq"]["rateLimit"]["remainingRequests"], 995)
+            self.assertEqual(by_id["gemini"]["callsToday"], 1)
+            self.assertEqual(by_id["gemini"]["status"], "rate_limited")
+
+            # Verify no secret leakage
+            serialized = json.dumps(res1, ensure_ascii=False)
+            for secret in ("DO_NOT_LEAK", "AIza", "gsk_", "sk-or-", "nvapi-"):
+                self.assertNotIn(secret, serialized)
+
+            # Second call within 60s without refresh_probes must use probe cache
+            res2 = tc.collect_free_llm_status(
+                env_path=env_path,
+                usage_log_path=usage_path,
+                probe_cache_path=probe_cache_path,
+                casual_quota_path=casual_path,
+                refresh_probes=False,
+                http_get_fn=fake_http_get,
+                now_ts=now + 10,
+            )
+            self.assertEqual(len(calls), 4)
+            self.assertEqual(res2["casualQuota"]["limit"], 10)
+
+            # Force probe refresh must re-query all 4 providers
+            tc.collect_free_llm_status(
+                env_path=env_path,
+                usage_log_path=usage_path,
+                probe_cache_path=probe_cache_path,
+                casual_quota_path=casual_path,
+                refresh_probes=True,
+                http_get_fn=fake_http_get,
+                now_ts=now + 15,
+            )
+            self.assertEqual(len(calls), 8)
+
+    def test_snapshot_retention_24h(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "telemetry.db")
+            now = 1700000000
+            tc.record_snapshot(
+                db_path,
+                now - 90000,
+                {"cpu_pct": 10, "mem_used_mb": 1000, "mem_total_mb": 16000, "temp_c": 50, "load_1m": 0.5},
+                {"total_input": 100, "total_cache_read": 200, "total_output": 30, "active_sessions": 1},
+                {"total_calls_today": 2, "total_tokens_today": 100, "ok_providers": 4, "limited_providers": 0},
+            )
+            tc.record_snapshot(
+                db_path,
+                now - 100,
+                {"cpu_pct": 25, "mem_used_mb": 2000, "mem_total_mb": 16000, "temp_c": 55, "load_1m": 1.0},
+                {"total_input": 500, "total_cache_read": 900, "total_output": 80, "active_sessions": 2},
+                {"total_calls_today": 5, "total_tokens_today": 450, "ok_providers": 3, "limited_providers": 1},
+            )
+
+            hist = tc.query_history(db_path, "24h", now_ts=now)
+            self.assertEqual(len(hist["system"]), 1)
+            self.assertEqual(hist["system"][0]["cpu_pct"], 25)
+            self.assertEqual(len(hist["tokens"]), 1)
+            self.assertEqual(hist["tokens"][0]["total_output"], 80)
+            self.assertEqual(len(hist["freeLlm"]), 1)
+            self.assertEqual(hist["freeLlm"][0]["total_calls_today"], 5)
+
+
+if __name__ == "__main__":
+    unittest.main()
