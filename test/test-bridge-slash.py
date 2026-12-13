@@ -116,6 +116,51 @@ class TestBridgeSlashCommands(unittest.TestCase):
             m = bridge.get_live_default_model()
         self.assertEqual(m, "MODEL_PLACEHOLDER_M526")
 
+    def test_get_trajectory_errors_extracts_error_and_retry_prompt(self):
+        cid = "5e80afa2-831d-42f8-acd9-a4162da89aa7"
+        fake_trajs = {"trajectorySummaries": {cid: {"stepCount": 3}}}
+        fake_steps = {
+            "steps": [
+                {
+                    "type": "CORTEX_STEP_TYPE_USER_INPUT",
+                    "userInput": {"userResponse": "아침 뉴스 요약해줘"},
+                },
+                {
+                    "type": "CORTEX_STEP_TYPE_ERROR_MESSAGE",
+                    "metadata": {
+                        "createdAt": "2026-12-12T23:45:35Z",
+                        "sourceTrajectoryStepInfo": {"stepIndex": 772},
+                    },
+                    "errorMessage": {
+                        "error": {
+                            "userErrorMessage": "Third-party quota reached.",
+                            "shortError": "RESOURCE_EXHAUSTED (code 429)",
+                            "errorCode": 429,
+                            "errorId": "err-772",
+                            "fullError": "HTTP 429 Too Many Requests",
+                        }
+                    },
+                },
+            ]
+        }
+
+        def fake_rpc(method, body):
+            if method == "GetAllCascadeTrajectories":
+                return fake_trajs
+            if method == "GetCascadeTrajectorySteps":
+                return fake_steps
+            return {}
+
+        with patch.object(bridge, "ls_rpc", side_effect=fake_rpc):
+            errs = bridge.get_trajectory_errors(cid)
+
+        self.assertEqual(len(errs), 1)
+        self.assertEqual(errs[0]["index"], 772)
+        self.assertTrue(errs[0]["isError"])
+        self.assertEqual(errs[0]["errorCode"], 429)
+        self.assertEqual(errs[0]["errorId"], "err-772")
+        self.assertEqual(errs[0]["retryText"], "아침 뉴스 요약해줘")
+
 
 if __name__ == "__main__":
     unittest.main()

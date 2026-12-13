@@ -899,6 +899,36 @@ export function createServer(options = {}) {
         return;
       }
 
+function mergeTrajectoryErrors(parsed, errors, limit = 100, before = null) {
+  if (!Array.isArray(errors) || errors.length === 0) return parsed;
+  const baseTurns = Array.isArray(parsed?.turns) ? [...parsed.turns] : [];
+  const existingIdx = new Set(baseTurns.map(t => t.index));
+  const minLoadedIdx = baseTurns.length > 0 ? baseTurns[0].index : null;
+
+  let added = 0;
+  for (const errTurn of errors) {
+    if (!errTurn || typeof errTurn.index !== 'number') continue;
+    if (existingIdx.has(errTurn.index)) continue;
+    if (before !== null && !Number.isNaN(before) && errTurn.index >= before) continue;
+    if (parsed?.hasEarlier && minLoadedIdx !== null && errTurn.index < minLoadedIdx) continue;
+    baseTurns.push(errTurn);
+    existingIdx.add(errTurn.index);
+    added++;
+  }
+
+  if (added === 0) return parsed;
+  baseTurns.sort((a, b) => (Number(a.index) || 0) - (Number(b.index) || 0));
+
+  const trimmed = (limit && baseTurns.length > limit) ? baseTurns.slice(baseTurns.length - limit) : baseTurns;
+  return {
+    ...parsed,
+    turns: trimmed,
+    totalCount: (parsed?.totalCount || 0) + added,
+    earliestIndex: trimmed[0]?.index ?? parsed?.earliestIndex ?? null,
+    latestIndex: trimmed[trimmed.length - 1]?.index ?? parsed?.latestIndex ?? null
+  };
+}
+
       // 2. GET /api/transcript
       if (req.method === 'GET' && pathname === '/api/transcript') {
         const cid = urlObj.searchParams.get('cid');
@@ -912,9 +942,22 @@ export function createServer(options = {}) {
           return;
         }
 
+        const rawId = cid || (session && (session.startsWith('rc_') || session.startsWith('agy_'))
+          ? session.replace(/^(rc_|agy_)/, '')
+          : '');
+        const resolvedCid = (rawId && rawId.length > 10) ? rawId : (rawId ? findFullCidByPrefix(rawId) : null);
+
         const tPath = resolveTranscriptPath(cid, session);
         if (tPath && fs.existsSync(tPath)) {
-          const parsed = parseTranscriptFile(tPath, limit, before);
+          let parsed = parseTranscriptFile(tPath, limit, before);
+          if (resolvedCid && /^[0-9a-f]{8}-[0-9a-f-]{27}$/.test(resolvedCid)) {
+            try {
+              const errRes = await daemonBridge.getTrajectoryErrors(resolvedCid);
+              if (errRes && Array.isArray(errRes.errors) && errRes.errors.length > 0) {
+                parsed = mergeTrajectoryErrors(parsed, errRes.errors, limit, before);
+              }
+            } catch (e) {}
+          }
           if (parsed.turns && parsed.turns.length > 0) {
             sendJson(res, 200, {
               session,
@@ -1003,7 +1046,21 @@ export function createServer(options = {}) {
           lastTermData = captureTmuxPane(targetSession, 150) || '';
         }
 
-        const pollInterval = setInterval(() => {
+        // Error step tracking for daemon trajectories (CORTEX_STEP_TYPE_ERROR_MESSAGE is omitted from transcript.jsonl)
+        let lastSentErrorIndex = -1;
+        let errorPollTick = 0;
+        let isCheckingErrors = false;
+        const isValidUuidCid = !!(resolvedCid && /^[0-9a-f]{8}-[0-9a-f-]{27}$/.test(resolvedCid));
+        if (isValidUuidCid) {
+          daemonBridge.getTrajectoryErrors(resolvedCid).then(errRes => {
+            if (errRes && Array.isArray(errRes.errors) && errRes.errors.length > 0) {
+              const maxIdx = Math.max(...errRes.errors.map(e => Number(e.index) || -1));
+              if (maxIdx > lastSentErrorIndex) lastSentErrorIndex = maxIdx;
+            }
+          }).catch(() => {});
+        }
+
+        const pollInterval = setInterval(async () => {
           if (!tPath) {
             tPath = resolveTranscriptPath(cid, session);
             if (tPath && fs.existsSync(tPath)) {
@@ -1056,6 +1113,25 @@ export function createServer(options = {}) {
             if (currentTerm !== null && currentTerm !== lastTermData) {
               lastTermData = currentTerm;
               sendEvent('terminal', { session: targetSession, text: currentTerm });
+            }
+          }
+
+          errorPollTick++;
+          if (isValidUuidCid && !isCheckingErrors && errorPollTick % 4 === 0) {
+            isCheckingErrors = true;
+            try {
+              const errRes = await daemonBridge.getTrajectoryErrors(resolvedCid);
+              if (errRes && Array.isArray(errRes.errors)) {
+                for (const errTurn of errRes.errors) {
+                  const idx = Number(errTurn.index);
+                  if (!Number.isNaN(idx) && idx > lastSentErrorIndex) {
+                    lastSentErrorIndex = idx;
+                    sendEvent('turn', errTurn);
+                  }
+                }
+              }
+            } catch (e) {} finally {
+              isCheckingErrors = false;
             }
           }
         }, 500);

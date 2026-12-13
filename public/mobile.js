@@ -1364,7 +1364,7 @@
         grouped.push({ ...turn });
       } else if (turn.role === 'assistant') {
         const prev = grouped[grouped.length - 1];
-        if (prev && prev.role === 'assistant') {
+        if (prev && prev.role === 'assistant' && !prev.isError && !turn.isError) {
           // Merge with previous assistant turn
           if (turn.thinking && typeof turn.thinking === 'string' && turn.thinking.trim()) {
             prev.thinkings = prev.thinkings || (prev.thinking ? [prev.thinking] : []);
@@ -1748,14 +1748,45 @@
       bodyHtml += renderQuestionCardHtml(qData, turn.index);
     }
 
-    if (content) {
+    if (turn.isError) {
+      const errMsg = (turn.errorMessage || content || '요청 처리 중 오류가 발생했습니다.').trim();
+      const errCodeLabel = turn.errorCode ? `HTTP ${turn.errorCode}` : 'ERROR';
+      const isQuotaOrModelErr = /429|quota|limit|switch to gemini|exhausted|model/i.test(errMsg + ' ' + (turn.shortError || ''));
+      bodyHtml += `
+        <div class="turn-error-card" data-step-index="${turn.index || ''}">
+          <div class="turn-error-header">
+            <span class="turn-error-icon">⚠️</span>
+            <span class="turn-error-title">실행 오류</span>
+            <span class="turn-error-badge">${escapeHtml(errCodeLabel)}</span>
+          </div>
+          <div class="turn-error-msg">${escapeHtml(errMsg)}</div>
+          ${turn.errorId ? `<div class="turn-error-id">Error ID: ${escapeHtml(turn.errorId)}</div>` : ''}
+          ${turn.fullError ? `
+          <details class="turn-error-details">
+            <summary>상세 오류 로그 보기</summary>
+            <pre class="turn-error-pre">${escapeHtml(turn.fullError)}</pre>
+          </details>
+          ` : ''}
+          <div class="turn-error-actions">
+            <button class="error-retry-btn" type="button" data-retry-text="${escapeHtml(turn.retryText || '')}">
+              <span>🔄</span><span>재실행</span>
+            </button>
+            ${isQuotaOrModelErr ? `
+            <button class="error-switch-model-btn" type="button">
+              <span>🤖</span><span>모델 변경</span>
+            </button>
+            ` : ''}
+          </div>
+        </div>
+      `;
+    } else if (content) {
       bodyHtml += `<div class="turn-markdown">${renderMarkdown(content)}</div>`;
     } else if (!hasWorkProcess && !isGenerating && !hasQuestion) {
       bodyHtml += `<div class="turn-markdown empty-content">(내용 없음)</div>`;
     }
 
     // Assistant Turn Footer: Review & Copy Buttons
-    if (!isGenerating && (content || hasWorkProcess)) {
+    if (!isGenerating && (content || hasWorkProcess || turn.isError)) {
       bodyHtml += `
         <div class="turn-footer">
           <div class="turn-footer-left">
@@ -2240,7 +2271,7 @@
         }
 
         // 2. Merge with last message if it is an assistant turn
-        if (lastMsg && lastMsg.classList.contains('assistant') && turn.role === 'assistant') {
+        if (lastMsg && lastMsg.classList.contains('assistant') && turn.role === 'assistant' && !lastMsg.__turnData?.isError && !turn.isError) {
           const prevTurn = lastMsg.__turnData;
           if (prevTurn) {
             if (turn.thinking && typeof turn.thinking === 'string' && turn.thinking.trim()) {
@@ -3653,6 +3684,48 @@
       const turn = msgEl?.__turnData;
       if (turn) {
         startReply(turn);
+      }
+      return;
+    }
+
+    // 1.5 Error card Retry / Switch Model buttons
+    const errorRetryBtn = e.target.closest('.error-retry-btn');
+    if (errorRetryBtn) {
+      e.stopPropagation();
+      if (errorRetryBtn.disabled || isSending) return;
+      let retryText = (errorRetryBtn.getAttribute('data-retry-text') || '').trim();
+      if (!retryText) {
+        // Fallback: find the preceding user message turn in DOM
+        let prevEl = errorRetryBtn.closest('.message')?.previousElementSibling;
+        while (prevEl) {
+          if (prevEl.classList.contains('user')) {
+            retryText = (prevEl.__turnData?.content || prevEl.querySelector('.bubble')?.innerText || '').trim();
+            if (retryText) break;
+          }
+          prevEl = prevEl.previousElementSibling;
+        }
+      }
+      if (!retryText) {
+        showToast('재실행할 이전 프롬프트를 찾을 수 없습니다.');
+        return;
+      }
+      errorRetryBtn.disabled = true;
+      const origHtml = errorRetryBtn.innerHTML;
+      errorRetryBtn.innerHTML = '<span>⏳</span><span>재실행 중...</span>';
+      executeDirectSend(retryText).finally(() => {
+        if (document.body.contains(errorRetryBtn)) {
+          errorRetryBtn.disabled = false;
+          errorRetryBtn.innerHTML = origHtml;
+        }
+      });
+      return;
+    }
+
+    const switchModelBtn = e.target.closest('.error-switch-model-btn');
+    if (switchModelBtn) {
+      e.stopPropagation();
+      if (typeof openModelPicker === 'function') {
+        openModelPicker();
       }
       return;
     }

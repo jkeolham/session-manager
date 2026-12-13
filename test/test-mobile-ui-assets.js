@@ -219,6 +219,8 @@ function run() {
   assert(!js.includes('Gemini 3.8 Flash'), 'mobile.js should not contain legacy Gemini 3.8 Flash preset');
   assert(js.includes('MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024'), 'mobile.js should enforce 8 MiB attachment limit aligned with agy v1.5.29');
   assert(js.includes('bucket.remainingAmount'), 'mobile.js should display count-based remainingAmount quotas');
+  assert(js.includes('turn-error-card') && js.includes('error-retry-btn'), 'mobile.js should render error cards with retry buttons');
+  assert(css.includes('.turn-error-card') && css.includes('.error-retry-btn'), 'mobile.css should style error cards and retry buttons');
 
   // PWA checks
   const manifestPath = path.join(__dirname, '../public/manifest.json');

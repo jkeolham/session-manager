@@ -214,6 +214,84 @@ def delete_conversation(cid):
     return ls_rpc("DeleteCascadeTrajectory", {"cascadeId": cid})
 
 
+def _extract_user_text_from_step(step):
+    """Extract clean user prompt text from a CORTEX_STEP_TYPE_USER_INPUT step."""
+    ui = step.get("userInput") or {}
+    text = ui.get("userResponse") or ""
+    if not text and isinstance(ui.get("items"), list):
+        parts = []
+        for it in ui["items"]:
+            if isinstance(it, dict):
+                if it.get("text"):
+                    parts.append(str(it["text"]))
+                elif ((it.get("item") or {}).get("slashCommand") or {}).get("info", {}).get("name"):
+                    parts.append("/" + it["item"]["slashCommand"]["info"]["name"])
+        text = "".join(parts)
+    if "<USER_REQUEST>" in text:
+        m = re.search(r"<USER_REQUEST>([\s\S]*?)</USER_REQUEST>", text, re.IGNORECASE)
+        if m:
+            text = m.group(1)
+    return text.strip()
+
+
+def get_trajectory_errors(cid, tail_count=120):
+    """Return recent CORTEX_STEP_TYPE_ERROR_MESSAGE steps from daemon LS for a cascadeId."""
+    if not cid or not CID_RE.match(cid):
+        return []
+    trajs = ls_rpc("GetAllCascadeTrajectories", {})
+    summary = (trajs.get("trajectorySummaries") or {}).get(cid) or {}
+    step_count = int(summary.get("stepCount") or 0)
+    offset = max(0, step_count - tail_count) if step_count > 0 else 0
+    num_steps = tail_count if step_count > 0 else 200
+
+    res = ls_rpc("GetCascadeTrajectorySteps", {
+        "cascadeId": cid,
+        "stepOffset": offset,
+        "numSteps": num_steps
+    })
+    steps = res.get("steps")
+    if not isinstance(steps, list):
+        return []
+
+    errors = []
+    last_user_text = ""
+    for i, s in enumerate(steps):
+        if not isinstance(s, dict):
+            continue
+        stype = s.get("type")
+        if stype == "CORTEX_STEP_TYPE_USER_INPUT":
+            extracted = _extract_user_text_from_step(s)
+            if extracted:
+                last_user_text = extracted
+        elif stype == "CORTEX_STEP_TYPE_ERROR_MESSAGE":
+            err = (s.get("errorMessage") or {}).get("error") or {}
+            meta = s.get("metadata") or {}
+            step_info = meta.get("sourceTrajectoryStepInfo") or {}
+            actual_idx = step_info.get("stepIndex")
+            if actual_idx is None:
+                actual_idx = offset + i
+            user_msg = (
+                err.get("userErrorMessage")
+                or err.get("shortError")
+                or err.get("modelErrorMessage")
+                or "요청 처리 중 오류가 발생했습니다."
+            )
+            errors.append({
+                "index": int(actual_idx),
+                "role": "assistant",
+                "isError": True,
+                "content": str(user_msg),
+                "errorMessage": str(user_msg),
+                "errorCode": err.get("errorCode"),
+                "errorId": str(err.get("errorId") or ""),
+                "shortError": str(err.get("shortError") or ""),
+                "fullError": str(err.get("fullError") or "")[:4096],
+                "retryText": last_user_text[:16000] if last_user_text else "",
+                "timestamp": meta.get("createdAt") or None,
+            })
+    return errors
+
+
 def rename_conversation(cid, title):
     """Update conversation title via Language Server UpdateConversationAnnotations RPC."""
     clean_title = (title or "").strip()
@@ -495,6 +573,17 @@ class Handler(BaseHTTPRequestHandler):
                 cid = (qs.get("cid") or [None])[0]
                 commands = get_slash_commands(cid=cid)
                 self._reply(200, {"commands": commands})
+            except Exception as e:
+                self._reply(500, {"error": str(e)})
+        elif path == "/trajectory-errors":
+            try:
+                qs = urllib.parse.parse_qs(parsed.query)
+                cid = ((qs.get("cid") or [""])[0] or "").strip()
+                if not CID_RE.match(cid):
+                    self._reply(400, {"error": "valid full cid is required"})
+                    return
+                errors = get_trajectory_errors(cid)
+                self._reply(200, {"ok": True, "cid": cid, "errors": errors})
             except Exception as e:
                 self._reply(500, {"error": str(e)})
         else:

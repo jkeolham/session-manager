@@ -1,5 +1,14 @@
 # Session Manager Changelog
 
+## [v1.3.74] - 2026-12-13
+### ✨ 에이전트 실행 오류(Error) 카드 표시 및 재실행(Retry) 버튼 추가 (`bridge/bridge.py`, `daemon-bridge.js`, `server.mjs`, `public/mobile.js`, `public/mobile.css`)
+- **누락된 데몬 오류 스텝(`CORTEX_STEP_TYPE_ERROR_MESSAGE`) 연동**:
+  - `transcript.jsonl`에 기록되지 않고 Language Server 트래젝토리에만 저장되던 `CORTEX_STEP_TYPE_ERROR_MESSAGE` 스텝을 `bridge/bridge.py` (`get_trajectory_errors`, `GET /trajectory-errors`) 및 `daemon-bridge.js` (`getTrajectoryErrors`)를 통해 조회
+  - `server.mjs`의 `GET /api/transcript` (`mergeTrajectoryErrors`) 및 `GET /api/stream` SSE 스트림에서 오류 스텝을 실시간·트랜스크립트 조회 시 자동 병합하여 오류 발생 시 무한 스피너가 멈추도록 해결
+- **대시보드 스타일 오류 카드 & 원클릭 재실행 / 모델 변경 UX**:
+  - 오류 메시지, HTTP 에러 코드 배지, `Error ID`, 상세 로그(`<details>`)를 `.turn-error-card`로 표시
+  - 직전 사용자 프롬프트를 현재 선택한 모델로 즉시 다시 실행하는 `🔄 재실행` 버튼(`.error-retry-btn`)과 429/쿼터/모델 오류 시 모델 선택창을 바로 여는 `🤖 모델 변경` 버튼(`.error-switch-model-btn`) 추가
+
 ## [v1.3.73] - 2026-12-13
 ### 📊 N100 통합 관제 대시보드 (`Unified Telemetry Dashboard`) 추가
 - **증분 텔레메트리 수집기 & 24시간 SQLite 링버퍼 (`telemetry_collector.py`)**:

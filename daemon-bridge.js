@@ -300,6 +300,18 @@ async function getSlashCommands(cid = null) {
   }
 }
 
+async function getTrajectoryErrors(cid) {
+  if (!cid || !/^[0-9a-f]{8}-[0-9a-f-]{27}$/.test(cid)) {
+    return { ok: false, errors: [] };
+  }
+  try {
+    const res = await request('GET', `/trajectory-errors?cid=${encodeURIComponent(cid)}`, null, 2500);
+    return { ok: true, errors: Array.isArray(res?.errors) ? res.errors : [] };
+  } catch (e) {
+    return { ok: false, errors: [], error: e.message };
+  }
+}
+
 async function newConversation(text, title, model) {
   return request('POST', '/new', { text, title, model }, 300000);
 }
@@ -309,4 +321,4 @@ async function deleteConversation(cid) {
   return request('POST', '/delete', { cid });
 }
 
-module.exports = { isAvailable, sendPrompt, respondToInteraction, getAvailableModels, getUserUsageSummary, getSlashCommands, newConversation, deleteConversation, BOOTSTRAP_HINT };
+module.exports = { isAvailable, sendPrompt, respondToInteraction, getAvailableModels, getUserUsageSummary, getSlashCommands, getTrajectoryErrors, newConversation, deleteConversation, BOOTSTRAP_HINT };
