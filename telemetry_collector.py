@@ -423,32 +423,69 @@ def parse_gemini_cli_session(path: str, project_name: str = "") -> Dict[str, Any
     }
 
 
+def _accumulate_opencode_msg(msg_data: Any, acc: Dict[str, Any]) -> None:
+    if not isinstance(msg_data, dict):
+        return
+    acc["steps"] += 1
+    model = msg_data.get("modelID") or msg_data.get("model")
+    if model:
+        acc["model"] = str(model)
+    tok = msg_data.get("tokens")
+    if not isinstance(tok, dict):
+        return
+    cache = tok.get("cache") if isinstance(tok.get("cache"), dict) else {}
+    ti = _safe_int(tok.get("input"), 0) + _safe_int(cache.get("write"), 0)
+    tc_val = _safe_int(cache.get("read"), 0)
+    to = _safe_int(tok.get("output"), 0) + _safe_int(tok.get("reasoning"), 0)
+    acc["input"] += ti
+    acc["cache"] += tc_val
+    acc["output"] += to
+    if ti + tc_val > 0:
+        acc["context"] = ti + tc_val
+
+
 def collect_opencode_sessions(root: Path) -> List[Dict[str, Any]]:
     sessions: List[Dict[str, Any]] = []
-    # 1) SQLite store (opencode.db) if present
+    # 1) SQLite store (opencode.db) if present — read-only, session & message tables only
     db_path = root / "opencode.db"
     if db_path.exists():
         try:
             con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2)
             cols = [r[1] for r in con.execute("PRAGMA table_info(session)").fetchall()]
+            tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            has_msg = "message" in tables
             if "id" in cols:
                 title_col = "title" if "title" in cols else "id"
                 upd_col = "time_updated" if "time_updated" in cols else ("updated_at" if "updated_at" in cols else "0")
-                for sid, title, upd in con.execute(f"SELECT id, {title_col}, {upd_col} FROM session ORDER BY {upd_col} DESC LIMIT 20"):
+                parent_filter = "WHERE parent_id IS NULL OR parent_id = ''" if "parent_id" in cols else ""
+                sess_rows = con.execute(
+                    f"SELECT id, {title_col}, {upd_col} FROM session {parent_filter} ORDER BY {upd_col} DESC LIMIT 20"
+                ).fetchall()
+                db_mb = round(db_path.stat().st_size / (1024 * 1024), 2)
+                for sid, title, upd in sess_rows:
+                    acc = {"input": 0, "cache": 0, "output": 0, "context": 0, "steps": 0, "model": "OpenCode"}
+                    if has_msg:
+                        for (raw_data,) in con.execute(
+                            "SELECT data FROM message WHERE session_id = ? ORDER BY time_created ASC", (sid,)
+                        ):
+                            try:
+                                _accumulate_opencode_msg(json.loads(raw_data), acc)
+                            except (ValueError, TypeError):
+                                continue
                     ep = float(upd or 0) / 1000.0 if float(upd or 0) > 1e12 else float(upd or 0)
                     sessions.append({
                         "id": str(sid),
                         "source": "opencode",
                         "title": str(title or sid),
                         "status": "idle",
-                        "steps": 0,
-                        "model": "OpenCode",
-                        "inputTokens": 0,
-                        "cacheReadTokens": 0,
-                        "outputTokens": 0,
-                        "contextTokens": 0,
+                        "steps": acc["steps"],
+                        "model": acc["model"],
+                        "inputTokens": acc["input"],
+                        "cacheReadTokens": acc["cache"],
+                        "outputTokens": acc["output"],
+                        "contextTokens": acc["context"],
                         "contextLimit": 200000,
-                        "diskMb": round(db_path.stat().st_size / (1024 * 1024), 2),
+                        "diskMb": db_mb,
                         "rssMb": 0.0,
                         "updatedAt": datetime.datetime.fromtimestamp(ep, KST).isoformat() if ep > 0 else "",
                         "updatedAtEpoch": ep,
@@ -460,26 +497,32 @@ def collect_opencode_sessions(root: Path) -> List[Dict[str, Any]]:
         except Exception:
             pass
 
-    # 2) JSON storage fallback (storage/session/*/*.json)
+    # 2) JSON storage fallback (storage/session/*/*.json + storage/message/<sid>/*.json)
     for fp in sorted(glob.glob(str(root / "storage/session/*/*.json")), key=os.path.getmtime, reverse=True)[:20]:
         p = Path(fp)
         data = _read_json_safe(p, {})
         if not isinstance(data, dict):
             continue
+        sid = str(data.get("id") or p.stem)
+        acc = {"input": 0, "cache": 0, "output": 0, "context": 0, "steps": 0, "model": str(data.get("model") or "OpenCode")}
+        msg_dir = root / "storage" / "message" / sid
+        if msg_dir.is_dir():
+            for mf in sorted(msg_dir.glob("*.json"), key=os.path.getmtime):
+                _accumulate_opencode_msg(_read_json_safe(mf, {}), acc)
         t_obj = data.get("time") if isinstance(data.get("time"), dict) else {}
         raw_upd = t_obj.get("updated") or p.stat().st_mtime
         ep = float(raw_upd) / 1000.0 if float(raw_upd) > 1e12 else float(raw_upd)
         sessions.append({
-            "id": str(data.get("id") or p.stem),
+            "id": sid,
             "source": "opencode",
             "title": str(data.get("title") or p.stem),
             "status": "idle",
-            "steps": 0,
-            "model": str(data.get("model") or "OpenCode"),
-            "inputTokens": 0,
-            "cacheReadTokens": 0,
-            "outputTokens": 0,
-            "contextTokens": 0,
+            "steps": acc["steps"],
+            "model": acc["model"],
+            "inputTokens": acc["input"],
+            "cacheReadTokens": acc["cache"],
+            "outputTokens": acc["output"],
+            "contextTokens": acc["context"],
             "contextLimit": 200000,
             "diskMb": round(p.stat().st_size / (1024 * 1024), 2),
             "rssMb": 0.0,

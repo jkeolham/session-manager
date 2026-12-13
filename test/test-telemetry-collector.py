@@ -237,10 +237,50 @@ class TestTelemetryCollector(unittest.TestCase):
                 }),
                 encoding="utf-8",
             )
+            oc_msg_dir = oc_root / "storage" / "message" / "ses_abc"
+            oc_msg_dir.mkdir(parents=True)
+            (oc_msg_dir / "msg_1.json").write_text(
+                json.dumps({
+                    "role": "assistant",
+                    "modelID": "claude-sonnet-4-5",
+                    "tokens": {"input": 200, "output": 50, "reasoning": 10, "cache": {"read": 800, "write": 25}},
+                }),
+                encoding="utf-8",
+            )
             oc_list = tc.collect_opencode_sessions(oc_root)
             self.assertEqual(len(oc_list), 1)
             self.assertEqual(oc_list[0]["source"], "opencode")
             self.assertEqual(oc_list[0]["title"], "OpenCode Test")
+            self.assertEqual(oc_list[0]["inputTokens"], 225)
+            self.assertEqual(oc_list[0]["cacheReadTokens"], 800)
+            self.assertEqual(oc_list[0]["outputTokens"], 60)
+            self.assertEqual(oc_list[0]["contextTokens"], 1025)
+            self.assertEqual(oc_list[0]["model"], "claude-sonnet-4-5")
+
+            # Also verify SQLite opencode.db message token aggregation
+            oc_db_root = tmp_path / "opencode_db"
+            oc_db_root.mkdir(parents=True)
+            import sqlite3
+            con = sqlite3.connect(str(oc_db_root / "opencode.db"))
+            con.execute("CREATE TABLE session (id TEXT PRIMARY KEY, title TEXT, time_updated INTEGER, parent_id TEXT)")
+            con.execute("CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT)")
+            con.execute("INSERT INTO session VALUES ('ses_db1', 'DB Session', 1700000005000, NULL)")
+            con.execute(
+                "INSERT INTO message VALUES ('m1', 'ses_db1', 1700000004000, ?)",
+                (json.dumps({
+                    "role": "assistant",
+                    "modelID": "qwen3-coder",
+                    "tokens": {"input": 300, "output": 70, "reasoning": 0, "cache": {"read": 100, "write": 0}},
+                }),),
+            )
+            con.commit()
+            con.close()
+            oc_db_list = tc.collect_opencode_sessions(oc_db_root)
+            self.assertEqual(len(oc_db_list), 1)
+            self.assertEqual(oc_db_list[0]["inputTokens"], 300)
+            self.assertEqual(oc_db_list[0]["cacheReadTokens"], 100)
+            self.assertEqual(oc_db_list[0]["outputTokens"], 70)
+            self.assertEqual(oc_db_list[0]["model"], "qwen3-coder")
 
     def test_free_llm_status_aggregation_and_secret_redaction(self):
         with tempfile.TemporaryDirectory() as tmp:
