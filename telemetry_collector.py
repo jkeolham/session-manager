@@ -1343,10 +1343,10 @@ def collect_integrations(
         if not isinstance(imc_channels, list):
             imc_channels = []
 
-    gemini_cli_bin = (Path.home() / ".local/bin/gemini").exists()
-    opencode_bin = (Path.home() / ".local/bin/opencode").exists()
-    gemini_cli_up = ("@google/gemini-cli" in all_args) or ("bundle/gemini.js" in all_args)
-    opencode_up = ("opencode-ai" in all_args) or ("/opencode" in all_args)
+    gemini_cli_bin = any((p / "gemini").exists() for p in (Path.home() / ".local/bin", Path.home() / ".npm-global/bin", Path("/usr/local/bin")))
+    opencode_bin = any((p / "opencode").exists() for p in (Path.home() / ".local/bin", Path.home() / ".npm-global/bin", Path("/usr/local/bin")))
+    gemini_cli_up = any(("@google/gemini-cli" in p["args"]) or ("bundle/gemini.js" in p["args"]) or p["comm"] == "gemini" for p in procs)
+    opencode_up = any(("opencode-ai" in p["args"]) or ("bin/opencode" in p["args"]) or p["comm"] == "opencode" for p in procs)
 
     external_ai = [
         {"name": "voice-server (Claude)", "endpoint": "100.88.152.120:8787", "healthy": v1_up},
