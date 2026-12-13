@@ -19,6 +19,7 @@
   <link rel="apple-touch-icon" href="/icons/icon-192.png?v=20261020_v20">
   <link rel="stylesheet" href="/vendor/katex/katex.min.css">
   <link rel="stylesheet" href="/mobile.css?v=20261129_v46">
+  <link rel="stylesheet" href="/dashboard.css?v=20261213_v1">
 </head>
 <body>
   <div id="app">
@@ -219,15 +220,22 @@
             </div>
           </button>
         </div>
-        <button id="btn-open-drawer-action" class="primary-btn welcome-drawer-btn">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <line x1="3" y1="12" x2="21" y2="12"></line>
-            <line x1="3" y1="6" x2="21" y2="6"></line>
-            <line x1="3" y1="18" x2="21" y2="18"></line>
-          </svg>
-          기존 세션 목록 열기
-        </button>
+        <div class="welcome-action-row">
+          <button id="btn-open-dashboard" type="button" class="welcome-dashboard-btn">
+            <span>📊</span>
+            <span>통합 관제 대시보드</span>
+          </button>
+          <button id="btn-open-drawer-action" class="primary-btn welcome-drawer-btn">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="3" y1="12" x2="21" y2="12"></line>
+              <line x1="3" y1="6" x2="21" y2="6"></line>
+              <line x1="3" y1="18" x2="21" y2="18"></line>
+            </svg>
+            기존 세션 목록 열기
+          </button>
+        </div>
       </div>
+      <div id="dashboard-view" style="display: none;"></div>
       <div id="chat-history"></div>
     </main>
 
@@ -717,6 +725,7 @@
   <script src="/vendor/purify.min.js"></script>
   <script src="/vendor/katex/katex.min.js"></script>
   <script src="/marked.umd.js"></script>
-  <script src="/mobile.js?v=20261129_v57"></script>
+  <script src="/dashboard.js?v=20261213_v1"></script>
+  <script src="/mobile.js?v=20261213_v58"></script>
 </body>
 </html>

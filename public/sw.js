@@ -1,9 +1,11 @@
 // Service Worker for N100 Session Manager PWA
-const CACHE_NAME = 'session-manager-v43';
+const CACHE_NAME = 'session-manager-v44';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
   '/mobile.css',
+  '/dashboard.css',
+  '/dashboard.js',
   '/mobile.js',
   '/marked.umd.js',
   '/vendor/purify.min.js',

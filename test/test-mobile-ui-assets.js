@@ -57,6 +57,22 @@ function run() {
   assert(html.includes('btn-close-model-picker'), 'index.html must include btn-close-model-picker');
   assert(html.includes('btn-history-prev'), 'index.html must include btn-history-prev');
   assert(html.includes('btn-history-next'), 'index.html must include btn-history-next');
+  assert(html.includes('btn-open-dashboard'), 'index.html must include btn-open-dashboard');
+  assert(html.includes('dashboard-view'), 'index.html must include dashboard-view');
+  assert(html.includes('dashboard.css'), 'index.html must include dashboard.css');
+  assert(html.includes('dashboard.js'), 'index.html must include dashboard.js');
+
+  const dashCssPath = path.join(__dirname, '../public/dashboard.css');
+  const dashJsPath = path.join(__dirname, '../public/dashboard.js');
+  assert(fs.existsSync(dashCssPath), 'dashboard.css should exist');
+  assert(fs.existsSync(dashJsPath), 'dashboard.js should exist');
+  assert.doesNotThrow(() => {
+    execFileSync('node', ['-c', dashJsPath]);
+  }, 'dashboard.js should have valid JavaScript syntax');
+  const dashJs = fs.readFileSync(dashJsPath, 'utf8');
+  assert(dashJs.includes('SessionManagerDashboard'), 'dashboard.js should expose SessionManagerDashboard');
+  assert(dashJs.includes('/api/dashboard'), 'dashboard.js should query /api/dashboard');
+  assert(dashJs.includes('freeLlm'), 'dashboard.js should render freeLlm section');
 
   const css = fs.readFileSync(cssPath, 'utf8');
   assert(css.includes('--safe-area-inset') || css.includes('env(safe-area-inset'), 'mobile.css should handle safe area');
@@ -217,6 +233,8 @@ function run() {
   const sw = fs.readFileSync(swPath, 'utf8');
   assert(sw.includes('install'), 'sw.js must handle install');
   assert(sw.includes('fetch'), 'sw.js must handle fetch');
+  assert(sw.includes('/dashboard.css'), 'sw.js must cache /dashboard.css');
+  assert(sw.includes('/dashboard.js'), 'sw.js must cache /dashboard.js');
 
   console.log('✅ test-mobile-ui-assets passed!');
 }
