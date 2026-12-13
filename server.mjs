@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { execSync, execFileSync } from 'node:child_process';
+import { execSync, execFileSync, execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { StringDecoder } from 'node:string_decoder';
 import { createRequire } from 'node:module';
 
@@ -14,6 +15,12 @@ const __dirname = path.dirname(__filename);
 const { getCategorizedSessions } = require('./session-discovery.js');
 const { parseTranscriptFile, parseTranscriptString } = require('./transcript-parser.js');
 const daemonBridge = require('./daemon-bridge.js');
+
+const execFileAsync = promisify(execFile);
+const TELEMETRY_COLLECTOR_PY = path.join(__dirname, 'telemetry_collector.py');
+const DASHBOARD_CACHE_TTL_MS = 3000;
+const DASHBOARD_REFRESH_COOLDOWN_MS = 2000;
+const DASHBOARD_ALLOWED_RANGES = new Set(['1h', '6h', '24h']);
 
 const ALLOWED_UPLOAD_EXTS = new Set([
   '.png', '.jpg', '.jpeg', '.gif', '.webp',
@@ -345,6 +352,61 @@ export function createServer(options = {}) {
     fs.mkdirSync(uploadsDir, { recursive: true });
   }
 
+  const dashboardCache = new Map();
+  const dashboardInFlight = new Map();
+  let lastManualRefreshAt = 0;
+
+  async function collectDashboardPayload(rangeKey, refreshProbes = false) {
+    const args = [TELEMETRY_COLLECTOR_PY, '--live', '--range', rangeKey];
+    if (refreshProbes) {
+      args.push('--refresh-probes');
+    }
+    const collectorPromise = execFileAsync('/usr/bin/python3', args, {
+      timeout: 20000,
+      maxBuffer: 8 * 1024 * 1024
+    }).then(({ stdout }) => JSON.parse(stdout.trim() || '{}'));
+
+    const usagePromise = daemonBridge.getUserUsageSummary()
+      .then((u) => ({ ok: true, groups: Array.isArray(u?.groups) ? u.groups : [] }))
+      .catch((err) => ({ ok: false, groups: [], error: err?.message || 'quota unavailable' }));
+
+    const [telemetry, usage] = await Promise.all([collectorPromise, usagePromise]);
+    if (!telemetry.integrations) telemetry.integrations = {};
+    telemetry.integrations.quotas = usage.groups;
+    if (!Array.isArray(telemetry.errors)) telemetry.errors = [];
+    if (!usage.ok && usage.error) {
+      telemetry.errors.push({ section: 'integrations.quotas', message: usage.error });
+    }
+    telemetry.ok = true;
+    telemetry.cached = false;
+    return telemetry;
+  }
+
+  async function getDashboardData(rangeKey = '24h', { forceRefresh = false } = {}) {
+    const validRange = DASHBOARD_ALLOWED_RANGES.has(rangeKey) ? rangeKey : '24h';
+    const now = Date.now();
+    if (!forceRefresh) {
+      const hit = dashboardCache.get(validRange);
+      if (hit && (now - hit.ts) < DASHBOARD_CACHE_TTL_MS) {
+        return { ...hit.data, cached: true };
+      }
+    }
+    const inflightKey = `${validRange}:${forceRefresh ? '1' : '0'}`;
+    if (dashboardInFlight.has(inflightKey)) {
+      return dashboardInFlight.get(inflightKey);
+    }
+    const promise = collectDashboardPayload(validRange, forceRefresh)
+      .then((data) => {
+        dashboardCache.set(validRange, { ts: Date.now(), data });
+        return data;
+      })
+      .finally(() => {
+        dashboardInFlight.delete(inflightKey);
+      });
+    dashboardInFlight.set(inflightKey, promise);
+    return promise;
+  }
+
   const server = http.createServer(async (req, res) => {
     // Enable CORS for development/mobile flexibility
     if (req.method === 'OPTIONS') {
@@ -407,6 +469,51 @@ export function createServer(options = {}) {
         } catch (err) {
           sendError(res, 500, err.message);
         }
+        return;
+      }
+
+      // 1.00b2 GET /api/dashboard — unified telemetry snapshot + 24h history
+      if (req.method === 'GET' && pathname === '/api/dashboard') {
+        try {
+          const rangeParam = urlObj.searchParams.get('range') || '24h';
+          const result = await getDashboardData(rangeParam, { forceRefresh: false });
+          sendJson(res, 200, result);
+        } catch (err) {
+          sendError(res, 500, err.message);
+        }
+        return;
+      }
+
+      // 1.00b3 POST /api/dashboard/refresh — force probe & snapshot refresh (2s cooldown)
+      if (req.method === 'POST' && pathname === '/api/dashboard/refresh') {
+        let bodyText = '';
+        req.on('data', (chunk) => { bodyText += chunk; });
+        req.on('end', async () => {
+          try {
+            const now = Date.now();
+            if ((now - lastManualRefreshAt) < DASHBOARD_REFRESH_COOLDOWN_MS) {
+              sendJson(res, 429, {
+                ok: false,
+                cooldown: true,
+                error: '잠시 후 다시 시도하세요 (2초 쿨다운)'
+              });
+              return;
+            }
+            lastManualRefreshAt = now;
+            let reqRange = '24h';
+            if (bodyText.trim()) {
+              try {
+                const parsed = JSON.parse(bodyText);
+                if (parsed && typeof parsed.range === 'string') reqRange = parsed.range;
+              } catch (e) {}
+            }
+            dashboardCache.clear();
+            const result = await getDashboardData(reqRange, { forceRefresh: true });
+            sendJson(res, 200, result);
+          } catch (err) {
+            sendError(res, 500, err.message);
+          }
+        });
         return;
       }
 
@@ -1494,6 +1601,27 @@ export function createServer(options = {}) {
       sendError(res, 500, 'Internal Server Error');
     }
   });
+
+  let snapshotTimer = null;
+  let snapshotRunning = false;
+  if (process.env.SM_DISABLE_TELEMETRY_TIMER !== '1') {
+    const runSnapshotJob = () => {
+      if (snapshotRunning) return;
+      snapshotRunning = true;
+      execFileAsync('/usr/bin/python3', [TELEMETRY_COLLECTOR_PY, '--snapshot'], {
+        timeout: 20000
+      }).catch((err) => {
+        console.error('Telemetry snapshot failed:', err?.message || err);
+      }).finally(() => {
+        snapshotRunning = false;
+      });
+    };
+    snapshotTimer = setInterval(runSnapshotJob, 60 * 1000);
+    if (typeof snapshotTimer.unref === 'function') snapshotTimer.unref();
+    server.on('close', () => {
+      if (snapshotTimer) clearInterval(snapshotTimer);
+    });
+  }
 
   return new Promise((resolve, reject) => {
     server.on('error', reject);
