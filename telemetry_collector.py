@@ -370,10 +370,48 @@ def parse_codex_jsonl_incremental(
 
 def parse_gemini_cli_session(path: str, project_name: str = "") -> Dict[str, Any]:
     p = Path(path)
-    data = _read_json_safe(p, {})
-    if not isinstance(data, dict):
-        data = {}
-    msgs = data.get("messages") if isinstance(data.get("messages"), list) else []
+    data: Dict[str, Any] = {}
+    msgs: List[Dict[str, Any]] = []
+    if p.suffix.lower() == ".jsonl":
+        msg_by_id: Dict[str, int] = {}
+        try:
+            with p.open("r", encoding="utf-8", errors="replace") as f:
+                for raw in f:
+                    raw = raw.strip()
+                    if not raw:
+                        continue
+                    try:
+                        obj = json.loads(raw)
+                    except (ValueError, TypeError):
+                        continue
+                    if not isinstance(obj, dict):
+                        continue
+                    if obj.get("sessionId") and not data.get("sessionId"):
+                        data["sessionId"] = obj["sessionId"]
+                    if obj.get("lastUpdated"):
+                        data["lastUpdated"] = obj["lastUpdated"]
+                    if isinstance(obj.get("$set"), dict):
+                        for k, v in obj["$set"].items():
+                            data[k] = v
+                        continue
+                    if obj.get("type") or obj.get("tokens") or obj.get("content") is not None:
+                        mid = obj.get("id")
+                        if mid:
+                            mid_str = str(mid)
+                            if mid_str in msg_by_id:
+                                msgs[msg_by_id[mid_str]] = obj
+                            else:
+                                msg_by_id[mid_str] = len(msgs)
+                                msgs.append(obj)
+                        else:
+                            msgs.append(obj)
+        except OSError:
+            pass
+    else:
+        loaded = _read_json_safe(p, {})
+        if isinstance(loaded, dict):
+            data = loaded
+        msgs = data.get("messages") if isinstance(data.get("messages"), list) else []
     inp = cache = out = ctx = 0
     model = ""
     for m in msgs:
@@ -797,25 +835,38 @@ def collect_sessions(
         if errors is not None:
             errors.append({"section": "sessions.codex", "message": str(exc)})
 
-    # Gemini CLI sessions (~/.gemini/tmp/*/chats/*.json)
+    # Gemini CLI sessions (~/.gemini and /tmp/gemini-cli-home/.gemini: *.json + session-*.jsonl)
     try:
-        g_files = sorted(
-            glob.glob(str(Path.home() / ".gemini/tmp/*/chats/*.json")),
-            key=os.path.getmtime,
-            reverse=True,
-        )[:20]
+        g_roots = [Path.home() / ".gemini", Path("/tmp/gemini-cli-home/.gemini")]
+        g_candidates: List[str] = []
+        for g_root in g_roots:
+            g_candidates.extend(glob.glob(str(g_root / "tmp/*/chats/*.json")))
+            g_candidates.extend(glob.glob(str(g_root / "tmp/*/chats/session-*.jsonl")))
+        g_files = sorted(set(g_candidates), key=os.path.getmtime, reverse=True)[:20]
+        seen_g_ids = set()
         for fp in g_files:
             proj = Path(fp).parent.parent.name
-            sessions.append(parse_gemini_cli_session(fp, project_name=proj))
+            gs = parse_gemini_cli_session(fp, project_name=proj)
+            if gs["id"] not in seen_g_ids:
+                seen_g_ids.add(gs["id"])
+                sessions.append(gs)
     except Exception as exc:
         if errors is not None:
             errors.append({"section": "sessions.gemini_cli", "message": str(exc)})
 
-    # OpenCode sessions (~/.local/share/opencode)
+    # OpenCode sessions (~/.local/share/opencode and /tmp/opencode-cli-home/.local/share/opencode)
     try:
-        oc_root = Path.home() / ".local/share/opencode"
-        if oc_root.exists():
-            sessions.extend(collect_opencode_sessions(oc_root))
+        oc_roots = [
+            Path.home() / ".local/share/opencode",
+            Path("/tmp/opencode-cli-home/.local/share/opencode"),
+        ]
+        seen_oc_ids = set()
+        for oc_root in oc_roots:
+            if oc_root.exists():
+                for oc_sess in collect_opencode_sessions(oc_root):
+                    if oc_sess["id"] not in seen_oc_ids:
+                        seen_oc_ids.add(oc_sess["id"])
+                        sessions.append(oc_sess)
     except Exception as exc:
         if errors is not None:
             errors.append({"section": "sessions.opencode", "message": str(exc)})

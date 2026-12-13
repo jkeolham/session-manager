@@ -225,6 +225,27 @@ class TestTelemetryCollector(unittest.TestCase):
             self.assertEqual(gm["contextTokens"], 420)
             self.assertEqual(gm["model"], "gemini-2.5-pro")
 
+            # Also verify Gemini CLI .jsonl (NDJSON) parsing with $set and duplicate message id deduplication
+            g_jsonl = tmp_path / "session-2026-12-13T10-07-jsonl1.jsonl"
+            g_jsonl.write_text(
+                "\n".join([
+                    json.dumps({"sessionId": "g-jsonl-456", "lastUpdated": "2026-12-13T10:07:00Z"}),
+                    json.dumps({"id": "u1", "type": "user", "content": "hi"}),
+                    json.dumps({"id": "a1", "type": "gemini", "model": "gemini-3.5-flash-lite", "tokens": {"input": 100, "cached": 20, "output": 10, "thoughts": 5}}),
+                    json.dumps({"id": "a1", "type": "gemini", "model": "gemini-3.5-flash-lite", "tokens": {"input": 100, "cached": 20, "output": 10, "thoughts": 5}, "toolCalls": []}),
+                    json.dumps({"$set": {"lastUpdated": "2026-12-13T10:08:00Z"}}),
+                ]),
+                encoding="utf-8",
+            )
+            gm_jsonl = tc.parse_gemini_cli_session(str(g_jsonl), project_name="imc-agent")
+            self.assertEqual(gm_jsonl["source"], "gemini_cli")
+            self.assertEqual(gm_jsonl["id"], "g-jsonl-456")
+            self.assertEqual(gm_jsonl["steps"], 2)
+            self.assertEqual(gm_jsonl["inputTokens"], 100)
+            self.assertEqual(gm_jsonl["cacheReadTokens"], 20)
+            self.assertEqual(gm_jsonl["outputTokens"], 15)
+            self.assertEqual(gm_jsonl["updatedAt"], "2026-12-13T10:08:00Z")
+
             oc_root = tmp_path / "opencode"
             oc_sess_dir = oc_root / "storage" / "session" / "proj1"
             oc_sess_dir.mkdir(parents=True)
