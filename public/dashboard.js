@@ -377,6 +377,8 @@
       ['family', '가족'],
       ['claude', 'Claude'],
       ['codex', 'Codex'],
+      ['gemini_cli', 'Gemini CLI'],
+      ['opencode', 'OpenCode'],
     ].map(([k, label]) =>
       `<button type="button" class="dash-seg-btn ${sessionFilter === k ? 'active' : ''}" data-sess-filter="${k}">${label}</button>`
     ).join('');
@@ -554,7 +556,7 @@
         <div class="dash-kpi-card">
           <div class="dash-kpi-label"><span>활성 / 전체 세션</span><span>🤖</span></div>
           <div class="dash-kpi-value">${k.activeSessions || 0} / ${k.totalSessions || 0}</div>
-          <div class="dash-kpi-sub">agy · 가족 · Claude · Codex</div>
+          <div class="dash-kpi-sub">agy · 가족 · Claude · Codex · Gemini CLI · OpenCode</div>
         </div>
         <div class="dash-kpi-card">
           <div class="dash-kpi-label"><span>누적 세션 토큰</span><span>🔢</span></div>

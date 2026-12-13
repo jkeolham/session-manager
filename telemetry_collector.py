@@ -368,6 +368,128 @@ def parse_codex_jsonl_incremental(
     return entry, m
 
 
+def parse_gemini_cli_session(path: str, project_name: str = "") -> Dict[str, Any]:
+    p = Path(path)
+    data = _read_json_safe(p, {})
+    if not isinstance(data, dict):
+        data = {}
+    msgs = data.get("messages") if isinstance(data.get("messages"), list) else []
+    inp = cache = out = ctx = 0
+    model = ""
+    for m in msgs:
+        if not isinstance(m, dict):
+            continue
+        if m.get("model"):
+            model = str(m["model"])
+        tok = m.get("tokens") if isinstance(m.get("tokens"), dict) else {}
+        if tok:
+            ti = _safe_int(tok.get("input"), 0)
+            tc_val = _safe_int(tok.get("cached"), 0)
+            to = _safe_int(tok.get("output"), 0) + _safe_int(tok.get("thoughts"), 0)
+            inp += ti
+            cache += tc_val
+            out += to
+            if ti + tc_val > 0:
+                ctx = ti + tc_val
+    st_size = 0
+    st_mtime = 0.0
+    try:
+        st = p.stat()
+        st_size = st.st_size
+        st_mtime = st.st_mtime
+    except OSError:
+        pass
+    sid = str(data.get("sessionId") or p.stem)
+    updated_at = str(data.get("lastUpdated") or (datetime.datetime.fromtimestamp(st_mtime, KST).isoformat() if st_mtime else ""))
+    updated_ep = _parse_to_epoch(updated_at) or st_mtime
+    label_proj = f"[{project_name}] " if project_name else ""
+    return {
+        "id": sid,
+        "source": "gemini_cli",
+        "title": f"{label_proj}{sid[:12]}",
+        "status": "idle",
+        "steps": len(msgs),
+        "model": model or "Gemini CLI",
+        "inputTokens": inp,
+        "cacheReadTokens": cache,
+        "outputTokens": out,
+        "contextTokens": ctx,
+        "contextLimit": 1000000,
+        "diskMb": round(st_size / (1024 * 1024), 2),
+        "rssMb": 0.0,
+        "updatedAt": updated_at,
+        "updatedAtEpoch": updated_ep,
+        "clickable": False,
+    }
+
+
+def collect_opencode_sessions(root: Path) -> List[Dict[str, Any]]:
+    sessions: List[Dict[str, Any]] = []
+    # 1) SQLite store (opencode.db) if present
+    db_path = root / "opencode.db"
+    if db_path.exists():
+        try:
+            con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2)
+            cols = [r[1] for r in con.execute("PRAGMA table_info(session)").fetchall()]
+            if "id" in cols:
+                title_col = "title" if "title" in cols else "id"
+                upd_col = "time_updated" if "time_updated" in cols else ("updated_at" if "updated_at" in cols else "0")
+                for sid, title, upd in con.execute(f"SELECT id, {title_col}, {upd_col} FROM session ORDER BY {upd_col} DESC LIMIT 20"):
+                    ep = float(upd or 0) / 1000.0 if float(upd or 0) > 1e12 else float(upd or 0)
+                    sessions.append({
+                        "id": str(sid),
+                        "source": "opencode",
+                        "title": str(title or sid),
+                        "status": "idle",
+                        "steps": 0,
+                        "model": "OpenCode",
+                        "inputTokens": 0,
+                        "cacheReadTokens": 0,
+                        "outputTokens": 0,
+                        "contextTokens": 0,
+                        "contextLimit": 200000,
+                        "diskMb": round(db_path.stat().st_size / (1024 * 1024), 2),
+                        "rssMb": 0.0,
+                        "updatedAt": datetime.datetime.fromtimestamp(ep, KST).isoformat() if ep > 0 else "",
+                        "updatedAtEpoch": ep,
+                        "clickable": False,
+                    })
+            con.close()
+            if sessions:
+                return sessions
+        except Exception:
+            pass
+
+    # 2) JSON storage fallback (storage/session/*/*.json)
+    for fp in sorted(glob.glob(str(root / "storage/session/*/*.json")), key=os.path.getmtime, reverse=True)[:20]:
+        p = Path(fp)
+        data = _read_json_safe(p, {})
+        if not isinstance(data, dict):
+            continue
+        t_obj = data.get("time") if isinstance(data.get("time"), dict) else {}
+        raw_upd = t_obj.get("updated") or p.stat().st_mtime
+        ep = float(raw_upd) / 1000.0 if float(raw_upd) > 1e12 else float(raw_upd)
+        sessions.append({
+            "id": str(data.get("id") or p.stem),
+            "source": "opencode",
+            "title": str(data.get("title") or p.stem),
+            "status": "idle",
+            "steps": 0,
+            "model": str(data.get("model") or "OpenCode"),
+            "inputTokens": 0,
+            "cacheReadTokens": 0,
+            "outputTokens": 0,
+            "contextTokens": 0,
+            "contextLimit": 200000,
+            "diskMb": round(p.stat().st_size / (1024 * 1024), 2),
+            "rssMb": 0.0,
+            "updatedAt": datetime.datetime.fromtimestamp(ep, KST).isoformat() if ep > 0 else "",
+            "updatedAtEpoch": ep,
+            "clickable": False,
+        })
+    return sessions
+
+
 def _extract_agy_model(conv_db_path: Path) -> str:
     if not conv_db_path.exists():
         return "MODEL_PLACEHOLDER_M526"
@@ -631,6 +753,29 @@ def collect_sessions(
     except Exception as exc:
         if errors is not None:
             errors.append({"section": "sessions.codex", "message": str(exc)})
+
+    # Gemini CLI sessions (~/.gemini/tmp/*/chats/*.json)
+    try:
+        g_files = sorted(
+            glob.glob(str(Path.home() / ".gemini/tmp/*/chats/*.json")),
+            key=os.path.getmtime,
+            reverse=True,
+        )[:20]
+        for fp in g_files:
+            proj = Path(fp).parent.parent.name
+            sessions.append(parse_gemini_cli_session(fp, project_name=proj))
+    except Exception as exc:
+        if errors is not None:
+            errors.append({"section": "sessions.gemini_cli", "message": str(exc)})
+
+    # OpenCode sessions (~/.local/share/opencode)
+    try:
+        oc_root = Path.home() / ".local/share/opencode"
+        if oc_root.exists():
+            sessions.extend(collect_opencode_sessions(oc_root))
+    except Exception as exc:
+        if errors is not None:
+            errors.append({"section": "sessions.opencode", "message": str(exc)})
 
     _write_json_atomic(cache_path, cache)
     sessions.sort(key=lambda s: (s.get("status") == "running", float(s.get("updatedAtEpoch") or 0.0)), reverse=True)
@@ -1198,11 +1343,18 @@ def collect_integrations(
         if not isinstance(imc_channels, list):
             imc_channels = []
 
+    gemini_cli_bin = (Path.home() / ".local/bin/gemini").exists()
+    opencode_bin = (Path.home() / ".local/bin/opencode").exists()
+    gemini_cli_up = ("@google/gemini-cli" in all_args) or ("bundle/gemini.js" in all_args)
+    opencode_up = ("opencode-ai" in all_args) or ("/opencode" in all_args)
+
     external_ai = [
         {"name": "voice-server (Claude)", "endpoint": "100.88.152.120:8787", "healthy": v1_up},
         {"name": "voice-server-agy (피클 아이유)", "endpoint": "100.88.152.120:8788", "healthy": v2_up},
         {"name": "codex-session-bridge", "endpoint": "/opt/codex-session-bridge", "healthy": "codex-session-bridge" in all_args},
         {"name": "imc-notify", "endpoint": "IMC Inbox Watcher", "healthy": imc_up},
+        {"name": "gemini-cli", "endpoint": "설치됨 (대기)" if gemini_cli_bin and not gemini_cli_up else ("실행중" if gemini_cli_up else "미설치"), "healthy": gemini_cli_bin or gemini_cli_up},
+        {"name": "opencode-ai", "endpoint": "설치됨 (대기)" if opencode_bin and not opencode_up else ("실행중" if opencode_up else "미설치"), "healthy": opencode_bin or opencode_up},
     ]
 
     infra = [

@@ -197,6 +197,51 @@ class TestTelemetryCollector(unittest.TestCase):
             self.assertEqual(by_id["gemini"]["status"], "ready")
             self.assertEqual(by_id["groq"]["status"], "error")
 
+    def test_gemini_cli_and_opencode_parsers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            g_file = tmp_path / "session-1.json"
+            g_file.write_text(
+                json.dumps({
+                    "sessionId": "g-sess-123",
+                    "lastUpdated": "2026-12-13T10:00:00Z",
+                    "messages": [
+                        {"type": "user", "content": "hello"},
+                        {
+                            "type": "gemini",
+                            "model": "gemini-2.5-pro",
+                            "tokens": {"input": 120, "cached": 300, "output": 45, "thoughts": 15},
+                        },
+                    ],
+                }),
+                encoding="utf-8",
+            )
+            gm = tc.parse_gemini_cli_session(str(g_file), project_name="secondbrain")
+            self.assertEqual(gm["source"], "gemini_cli")
+            self.assertEqual(gm["id"], "g-sess-123")
+            self.assertEqual(gm["inputTokens"], 120)
+            self.assertEqual(gm["cacheReadTokens"], 300)
+            self.assertEqual(gm["outputTokens"], 60)
+            self.assertEqual(gm["contextTokens"], 420)
+            self.assertEqual(gm["model"], "gemini-2.5-pro")
+
+            oc_root = tmp_path / "opencode"
+            oc_sess_dir = oc_root / "storage" / "session" / "proj1"
+            oc_sess_dir.mkdir(parents=True)
+            (oc_sess_dir / "ses_abc.json").write_text(
+                json.dumps({
+                    "id": "ses_abc",
+                    "title": "OpenCode Test",
+                    "model": "gpt-5",
+                    "time": {"updated": 1700000000000},
+                }),
+                encoding="utf-8",
+            )
+            oc_list = tc.collect_opencode_sessions(oc_root)
+            self.assertEqual(len(oc_list), 1)
+            self.assertEqual(oc_list[0]["source"], "opencode")
+            self.assertEqual(oc_list[0]["title"], "OpenCode Test")
+
     def test_free_llm_status_aggregation_and_secret_redaction(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
