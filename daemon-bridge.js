@@ -79,8 +79,16 @@ async function respondToInteraction(cid, responses, stepIndex = null, cancelled 
   return request('POST', '/respond-interaction', payload);
 }
 
-// Default recommended models aligned with latest Antigravity daemon
+// Default recommended models aligned with N100 policy (Gemini 4 Hydrogen Medium default)
 const FALLBACK_MODELS = [
+  {
+    id: 'gemini-4-hydrogen-medium',
+    displayName: 'Gemini 4 Hydrogen (Medium)',
+    subLabel: 'Medium',
+    model: 'MODEL_PLACEHOLDER_M526',
+    isDefault: true,
+    disabled: false
+  },
   {
     id: 'gemini-4-neon-high',
     displayName: 'Gemini 4 Neon (High)',
@@ -88,7 +96,7 @@ const FALLBACK_MODELS = [
     tagTitle: 'New',
     tagDescription: 'For most deep reasoning and complex problems',
     model: 'MODEL_PLACEHOLDER_M532',
-    isDefault: true,
+    isDefault: false,
     disabled: false
   },
   {
@@ -96,13 +104,6 @@ const FALLBACK_MODELS = [
     displayName: 'Gemini 4 Carbon (High)',
     subLabel: 'High',
     model: 'MODEL_PLACEHOLDER_M427',
-    disabled: false
-  },
-  {
-    id: 'gemini-4-hydrogen-high',
-    displayName: 'Gemini 4 Hydrogen (High)',
-    subLabel: 'High',
-    model: 'MODEL_PLACEHOLDER_M525',
     disabled: false
   },
   {
@@ -128,6 +129,9 @@ async function getAvailableModels() {
     const sorts = res?.response?.agentModelSorts?.[0]?.groups?.[0]?.modelIds || [];
 
     if (sorts.length > 0) {
+      const n100DefaultId = (modelsMap['gemini-4-hydrogen-medium'] && !'gemini-4-hydrogen-medium'.includes('disabled'))
+        ? 'gemini-4-hydrogen-medium'
+        : (res?.response?.defaultAgentModelId || 'gemini-4-hydrogen-medium');
       const items = sorts.map(mid => {
         const m = modelsMap[mid] || {};
         const disabled = mid.includes('disabled') || !modelsMap[mid];
@@ -152,7 +156,7 @@ async function getAvailableModels() {
           supportsThinking: !!m.supportsThinking,
           thinkingBudget: m.thinkingBudget ?? null,
           quotaInfo: m.quotaInfo || null,
-          isDefault: mid === (res?.response?.defaultAgentModelId || 'gemini-4-neon-high'),
+          isDefault: mid === n100DefaultId,
           disabled
         };
       });

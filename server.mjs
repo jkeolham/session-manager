@@ -1373,7 +1373,7 @@ function mergeTrajectoryErrors(parsed, errors, limit = 100, before = null) {
               sendError(res, 400, 'Missing text');
               return;
             }
-            const result = await daemonBridge.newConversation(text, data.title, data.model);
+            const result = await daemonBridge.newConversation(text, data.title, data.model || 'gemini-4-hydrogen-medium');
             sendJson(res, 200, { ok: true, bridge: 'daemon', result });
           } catch (err) {
             sendError(res, 503, err.message);

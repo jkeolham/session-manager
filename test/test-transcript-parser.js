@@ -292,4 +292,53 @@ assert.strictEqual(hugeParsed.turns.length, 1);
 assert(hugeParsed.turns[0].thinking.includes('64 KiB 표시 상한'), 'Huge thinking should be capped at 64 KiB');
 assert(Buffer.byteLength(hugeParsed.turns[0].toolCalls[0].args.Content, 'utf8') < 66000, 'Huge tool arg should be capped near 64 KiB');
 
+// 9. Test external free LLM detection (positive invocation & false-positive guard on grep)
+const freeLlmJsonl = [
+  JSON.stringify({
+    step_index: 300,
+    source: 'MODEL',
+    type: 'PLANNER_RESPONSE',
+    status: 'DONE',
+    content: '무료 LLM으로 요약 완료했습니다.',
+    tool_calls: [
+      {
+        tool_name: 'run_command',
+        args: { CommandLine: 'python3 /home/ttolmany/scripts/reservation-monitor/llm_fallback.py --prompt "요약해줘" --json' }
+      }
+    ]
+  }),
+  JSON.stringify({
+    step_index: 301,
+    source: 'SYSTEM',
+    type: 'GENERIC',
+    status: 'DONE',
+    content: 'Command output:\n{"ok": true, "provider": "groq", "text": "요약 결과"}'
+  }),
+  JSON.stringify({
+    step_index: 302,
+    source: 'USER_EXPLICIT',
+    type: 'USER_INPUT',
+    status: 'DONE',
+    content: '소스 grep해줘'
+  }),
+  JSON.stringify({
+    step_index: 303,
+    source: 'MODEL',
+    type: 'PLANNER_RESPONSE',
+    status: 'DONE',
+    content: 'grep 결과입니다.',
+    tool_calls: [
+      {
+        tool_name: 'run_command',
+        args: { CommandLine: 'grep -rn "llm_fallback" /home/ttolmany/scripts' }
+      }
+    ]
+  })
+].join('\n');
+
+const freeLlmParsed = parseTranscriptString(freeLlmJsonl, 10);
+assert.strictEqual(freeLlmParsed.turns[0].usedFreeLlm, true, 'Free LLM invocation turn should be marked usedFreeLlm');
+assert.strictEqual(freeLlmParsed.turns[0].freeLlmProvider, 'groq', 'Free LLM provider should be extracted from output');
+assert(!freeLlmParsed.turns[2].usedFreeLlm, 'Simple grep mentioning llm_fallback.py must NOT be flagged as usedFreeLlm');
+
 console.log('✅ test-transcript-parser passed!');

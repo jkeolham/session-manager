@@ -221,6 +221,9 @@ function run() {
   assert(js.includes('bucket.remainingAmount'), 'mobile.js should display count-based remainingAmount quotas');
   assert(js.includes('turn-error-card') && js.includes('error-retry-btn'), 'mobile.js should render error cards with retry buttons');
   assert(css.includes('.turn-error-card') && css.includes('.error-retry-btn'), 'mobile.css should style error cards and retry buttons');
+  assert(js.includes("DEFAULT_MODEL_ID = 'gemini-4-hydrogen-medium'") && js.includes("DEFAULT_EFFORT = 'mid'"), 'mobile.js should set Gemini 4 Hydrogen (Mid) as N100 default policy');
+  assert(js.includes('free-llm-banner') && js.includes('usedFreeLlm'), 'mobile.js should highlight external free LLM work responses');
+  assert(css.includes('.message.assistant.free-llm .bubble'), 'mobile.css should style .message.assistant.free-llm .bubble');
 
   // PWA checks
   const manifestPath = path.join(__dirname, '../public/manifest.json');

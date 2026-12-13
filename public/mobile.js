@@ -1380,6 +1380,12 @@
           if (turn.questionData) {
             prev.questionData = turn.questionData;
           }
+          if (turn.usedFreeLlm) {
+            prev.usedFreeLlm = true;
+            if (turn.freeLlmProvider) {
+              prev.freeLlmProvider = turn.freeLlmProvider;
+            }
+          }
           prev.index = turn.index || prev.index;
           prev.timestamp = turn.timestamp || prev.timestamp;
         } else {
@@ -1613,8 +1619,28 @@
     }
   }
 
+  function formatFreeLlmProviderLabel(provider) {
+    const p = String(provider || '').toLowerCase();
+    if (p === 'gemini') return 'Google Gemini Free';
+    if (p === 'groq') return 'Groq';
+    if (p === 'openrouter') return 'OpenRouter :free';
+    if (p === 'nvidia_nim') return 'NVIDIA NIM';
+    return '무료 LLM 풀';
+  }
+
   function buildAssistantTurnBody(turn, forceOpen = false) {
     let bodyHtml = '';
+
+    if (turn.usedFreeLlm) {
+      const providerLabel = formatFreeLlmProviderLabel(turn.freeLlmProvider);
+      bodyHtml += `
+        <div class="free-llm-banner" title="외부 무료 LLM 풀(llm_fallback.py)을 사용해 수행한 작업입니다.">
+          <span class="free-llm-icon">🆓</span>
+          <span class="free-llm-label">외부 무료 LLM 사용 작업</span>
+          <span class="free-llm-provider">${escapeHtml(providerLabel)}</span>
+        </div>
+      `;
+    }
 
     // 중복 사고 과정 필터링 (동일 문장 반복 누적 방지)
     const uniqueThinkings = [];
@@ -1929,7 +1955,7 @@
 
   function createTurnElement(turn) {
     const msgEl = document.createElement('div');
-    msgEl.className = `message ${turn.role || 'assistant'}`;
+    msgEl.className = `message ${turn.role || 'assistant'}${turn.usedFreeLlm ? ' free-llm' : ''}`;
     msgEl.__turnData = turn;
 
     if (turn.role === 'user') {
@@ -2087,6 +2113,7 @@
 
   function updateAssistantTurnElement(msgEl, turn) {
     msgEl.__turnData = turn;
+    msgEl.classList.toggle('free-llm', !!turn.usedFreeLlm);
     const wasOpen = msgEl.querySelector('.work-process-block')?.open;
     const isGenerating = !turn.content || !turn.content.trim();
     const shouldOpen = (wasOpen !== false) || isGenerating;
@@ -2287,6 +2314,12 @@
             }
             if (turn.questionData) {
               prevTurn.questionData = turn.questionData;
+            }
+            if (turn.usedFreeLlm) {
+              prevTurn.usedFreeLlm = true;
+              if (turn.freeLlmProvider) {
+                prevTurn.freeLlmProvider = turn.freeLlmProvider;
+              }
             }
             prevTurn.index = turn.index || prevTurn.index;
             prevTurn.timestamp = turn.timestamp || prevTurn.timestamp;
@@ -2675,22 +2708,14 @@
 
     try {
       const modelObj = getSelectedModel();
-      let tier = 'flash';
-      const mId = (requestedModel || modelObj?.id || modelObj?.model || '').toLowerCase();
-      if (mId.includes('flash-lite') || mId.includes('flash_lite') || mId.includes('lite')) {
-        tier = 'flash_lite';
-      } else if (mId.includes('pro') || mId.includes('opus') || mId.includes('sonnet') || mId.includes('claude')) {
-        tier = 'pro';
-      } else {
-        tier = 'flash';
-      }
+      const targetModelId = requestedModel || modelObj?.id || DEFAULT_MODEL_ID;
 
       const res = await fetch('/api/new', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           text: text.trim(),
-          model: tier
+          model: targetModelId
         })
       });
       const data = await res.json().catch(() => ({}));
@@ -4417,17 +4442,37 @@
 
   const MODEL_STORAGE_KEY = 'agy_selected_model_id';
   const EFFORT_STORAGE_KEY = 'agy_selected_effort';
+  const MODEL_POLICY_STORAGE_KEY = 'agy_model_policy_version';
+  const MODEL_POLICY_VERSION = '2026-12-13-hydrogen-mid';
+  const DEFAULT_MODEL_ID = 'gemini-4-hydrogen-medium';
+  const DEFAULT_EFFORT = 'mid';
 
-  let selectedEffort = localStorage.getItem(EFFORT_STORAGE_KEY) || 'high'; // 'low' | 'mid' | 'high' | 'xhigh' | 'max'
+  // N100 시스템 기본 모델 정책(Gemini 4 Hydrogen Mid) 일괄 동기화 (1회 마이그레이션 후 사용자 변경은 유지)
+  if (localStorage.getItem(MODEL_POLICY_STORAGE_KEY) !== MODEL_POLICY_VERSION) {
+    localStorage.setItem(MODEL_STORAGE_KEY, DEFAULT_MODEL_ID);
+    localStorage.setItem(EFFORT_STORAGE_KEY, DEFAULT_EFFORT);
+    localStorage.setItem(MODEL_POLICY_STORAGE_KEY, MODEL_POLICY_VERSION);
+  }
+
+  let selectedEffort = localStorage.getItem(EFFORT_STORAGE_KEY) || DEFAULT_EFFORT; // 'low' | 'mid' | 'high' | 'xhigh' | 'max'
 
   let availableModels = [
+    {
+      id: 'gemini-4-hydrogen-medium',
+      displayName: 'Gemini 4 Hydrogen (Medium)',
+      subLabel: 'Medium',
+      chipLabel: 'Gemini 4 Hydrogen (Mid)',
+      model: 'MODEL_PLACEHOLDER_M526',
+      isDefault: true,
+      disabled: false
+    },
     {
       id: 'gemini-4-neon-high',
       displayName: 'Gemini 4 Neon (High)',
       subLabel: 'New ⓘ',
       chipLabel: 'Gemini 4 Neon (High)',
       model: 'MODEL_PLACEHOLDER_M532',
-      isDefault: true,
+      isDefault: false,
       disabled: false
     },
     {
@@ -4436,14 +4481,6 @@
       subLabel: 'High',
       chipLabel: 'Gemini 4 Carbon (High)',
       model: 'MODEL_PLACEHOLDER_M427',
-      disabled: false
-    },
-    {
-      id: 'gemini-4-hydrogen-high',
-      displayName: 'Gemini 4 Hydrogen (High)',
-      subLabel: 'High',
-      chipLabel: 'Gemini 4 Hydrogen (High)',
-      model: 'MODEL_PLACEHOLDER_M525',
       disabled: false
     },
     {
@@ -4464,7 +4501,7 @@
     }
   ];
 
-  let selectedModelId = localStorage.getItem(MODEL_STORAGE_KEY) || 'gemini-4-neon-high';
+  let selectedModelId = localStorage.getItem(MODEL_STORAGE_KEY) || DEFAULT_MODEL_ID;
 
   function getModelBaseId(id) {
     return String(id || '').replace(/-(low|medium|high|xhigh|max|thinking|disabled)$/i, '');

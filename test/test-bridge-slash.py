@@ -161,6 +161,22 @@ class TestBridgeSlashCommands(unittest.TestCase):
         self.assertEqual(errs[0]["errorId"], "err-772")
         self.assertEqual(errs[0]["retryText"], "아침 뉴스 요약해줘")
 
+    def test_get_live_default_model_prefers_gemini_4_hydrogen_medium(self):
+        bridge._DEFAULT_MODEL_CACHE["ts"] = 0.0
+        bridge._DEFAULT_MODEL_CACHE["model"] = None
+        fake_avail = {
+            "response": {
+                "agentModelSorts": [{"groups": [{"modelIds": ["gemini-4-neon-high", "gemini-4-hydrogen-medium"]}]}],
+                "models": {
+                    "gemini-4-neon-high": {"model": "MODEL_PLACEHOLDER_M532"},
+                    "gemini-4-hydrogen-medium": {"model": "MODEL_PLACEHOLDER_M526"},
+                },
+            }
+        }
+        with patch.object(bridge, "ls_rpc", return_value=fake_avail):
+            m = bridge.get_live_default_model()
+        self.assertEqual(m, "MODEL_PLACEHOLDER_M526")
+
 
 if __name__ == "__main__":
     unittest.main()

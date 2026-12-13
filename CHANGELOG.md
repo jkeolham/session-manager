@@ -1,5 +1,19 @@
 # Session Manager Changelog
 
+## [v1.3.75] - 2026-12-13
+### 🤖 N100 시스템 기본 모델 정책 통일(`Gemini 4 Hydrogen (Mid)`) & 외부 무료 LLM 답변 배경색 구분
+- **백엔드·브릿지·텔레메트리 기본 모델 전환 (`bridge/bridge.py`, `daemon-bridge.js`, `server.mjs`, `telemetry_collector.py`)**:
+  - `bridge.py`: `DEFAULT_MODEL = "MODEL_PLACEHOLDER_M526"`, `DEFAULT_MODEL_ID = "gemini-4-hydrogen-medium"`으로 변경 및 `get_live_default_model()` / `new_conversation()`에서 구체적 모델 ID(`gemini-4-hydrogen-medium`) 최우선 적용
+  - `daemon-bridge.js`: `FALLBACK_MODELS` 및 `getAvailableModels()`의 `isDefault` 기본 모델을 `gemini-4-hydrogen-medium`으로 지정
+  - `server.mjs` & `telemetry_collector.py`: `POST /api/new` 및 세션 모델 fallback 기본값을 `gemini-4-hydrogen-medium` / `MODEL_PLACEHOLDER_M526`으로 통일
+- **프론트엔드 기본 모델 및 `localStorage` 정책 동기화 (`public/mobile.js`, `public/index.html`)**:
+  - 초기 표시 모델 및 기본 선택값을 `Gemini 4 Hydrogen (Mid)` (`gemini-4-hydrogen-medium`, `effort: 'mid'`)로 통일
+  - `MODEL_POLICY_VERSION = '2026-12-13-hydrogen-mid'` 1회 마이그레이션 적용으로 기존 브라우저 `localStorage`를 새 기본 정책에 맞게 일괄 동기화 (이후 사용자의 수동 모델 변경은 보존)
+  - `startNewConversation()`에서 tier 추정 대신 실제 모델 ID(`gemini-4-hydrogen-medium` 등)를 직접 전달
+- **외부 무료 LLM 풀(`llm_fallback.py`) 사용 작업 답변 시각적 구분 (`transcript-parser.js`, `public/mobile.js`, `public/mobile.css`)**:
+  - `extractFreeLlmInfo()`로 `llm_fallback.py` 추론 호출 및 출력 JSON(`provider`)을 정밀 감지(단순 `grep`/`read_file` 오탐 방지)
+  - 무료 LLM으로 수행한 어시스턴트 답변 말풍선(`.message.assistant.free-llm .bubble`)에 에메랄드/청록 틴트 배경·좌측 포인트 보더 및 상단 `🆓 외부 무료 LLM 사용 작업` 배지(`.free-llm-banner`) 표시
+
 ## [v1.3.74] - 2026-12-13
 ### ✨ 에이전트 실행 오류(Error) 카드 표시 및 재실행(Retry) 버튼 추가 (`bridge/bridge.py`, `daemon-bridge.js`, `server.mjs`, `public/mobile.js`, `public/mobile.css`)
 - **누락된 데몬 오류 스텝(`CORTEX_STEP_TYPE_ERROR_MESSAGE`) 연동**:

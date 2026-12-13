@@ -53,8 +53,9 @@ LS_ADDRESS = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "")
 CSRF_TOKEN = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "")
 LS_SERVICE = "exa.language_server_pb.LanguageServerService"
 
-# Gemini 3.8 Flash. Used only when a conversation has no model on record.
-DEFAULT_MODEL = "MODEL_PLACEHOLDER_M318"
+# Gemini 4 Hydrogen (Medium). N100 system-wide default model policy.
+DEFAULT_MODEL = "MODEL_PLACEHOLDER_M526"
+DEFAULT_MODEL_ID = "gemini-4-hydrogen-medium"
 MODEL_RE = re.compile(rb"MODEL_PLACEHOLDER_M\d+")
 CID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f-]{27}$")
 
@@ -109,6 +110,13 @@ def get_live_default_model():
         res = ls_rpc("GetAvailableModels", {})
         root = res.get("response") if isinstance(res.get("response"), dict) else res
         models_map = root.get("models") or {}
+        if DEFAULT_MODEL_ID in models_map and "disabled" not in DEFAULT_MODEL_ID:
+            m_pref = models_map.get(DEFAULT_MODEL_ID) or {}
+            pref_enum = m_pref.get("model") or (m_pref.get("modelOrAlias") or {}).get("model") or DEFAULT_MODEL
+            if pref_enum:
+                _DEFAULT_MODEL_CACHE["model"] = pref_enum
+                _DEFAULT_MODEL_CACHE["ts"] = now
+                return pref_enum
         sorts = (root.get("agentModelSorts") or [{}])[0].get("groups") or [{}]
         for mid in (sorts[0].get("modelIds") or []):
             if "disabled" in mid:
@@ -418,17 +426,22 @@ def ls_rpc(method, body):
 
 
 def new_conversation(text, title=None, model=None):
-    tier = None
+    tier = DEFAULT_MODEL_ID
     if model:
-        m = str(model).lower()
-        if 'flash_lite' in m or 'flash-lite' in m or 'lite' in m:
+        raw_m = str(model).strip()
+        m = raw_m.lower()
+        if m == "model_placeholder_m526":
+            tier = DEFAULT_MODEL_ID
+        elif m.startswith("gemini-") or m.startswith("claude-"):
+            tier = raw_m
+        elif 'flash_lite' in m or 'flash-lite' in m or 'lite' in m:
             tier = 'flash_lite'
         elif any(k in m for k in ('pro', 'opus', 'sonnet', 'claude', 'm35')):
             tier = 'pro'
         elif any(k in m for k in ('flash', 'm318', 'gemini')):
             tier = 'flash'
-        elif model in ('flash', 'pro', 'flash_lite', 'inherit'):
-            tier = model
+        elif m in ('flash', 'pro', 'flash_lite', 'inherit'):
+            tier = m
 
     args = ["new-conversation"] + ([f"--title={title}"] if title else []) + ([f"--model={tier}"] if tier else [])
     env = dict(os.environ, ANTIGRAVITY_LS_ADDRESS=LS_ADDRESS, ANTIGRAVITY_CSRF_TOKEN=CSRF_TOKEN)

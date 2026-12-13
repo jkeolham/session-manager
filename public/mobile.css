@@ -958,6 +958,39 @@ mark.search-highlight-current {
   max-width: 100%;
 }
 
+/* 외부 무료 LLM 풀 사용 작업 응답 구분 스타일 */
+.message.assistant.free-llm .bubble {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.13), rgba(20, 184, 166, 0.06));
+  border: 1px solid rgba(52, 211, 153, 0.34);
+  border-left: 3px solid #34d399;
+  border-radius: 14px;
+  padding: 12px 14px 14px 14px;
+  margin-bottom: 6px;
+}
+
+.free-llm-banner {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(52, 211, 153, 0.35);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #6ee7b7;
+}
+
+.free-llm-provider {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(52, 211, 153, 0.18);
+  color: #a7f3d0;
+  font-size: 11px;
+}
+
 .turn-markdown {
   width: 100%;
   font-size: 14.5px;

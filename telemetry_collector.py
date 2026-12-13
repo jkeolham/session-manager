@@ -352,7 +352,7 @@ def parse_codex_jsonl_incremental(
 
 def _extract_agy_model(conv_db_path: Path) -> str:
     if not conv_db_path.exists():
-        return "MODEL_PLACEHOLDER_M532"
+        return "MODEL_PLACEHOLDER_M526"
     try:
         con = sqlite3.connect(f"file:{conv_db_path}?mode=ro", uri=True, timeout=1)
         for row in con.execute("SELECT * FROM gen_metadata ORDER BY rowid DESC LIMIT 10"):
@@ -365,7 +365,7 @@ def _extract_agy_model(conv_db_path: Path) -> str:
         con.close()
     except Exception:
         pass
-    return "MODEL_PLACEHOLDER_M532"
+    return "MODEL_PLACEHOLDER_M526"
 
 
 def _friendly_model_name(model_id: str) -> str:
