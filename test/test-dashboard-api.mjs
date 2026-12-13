@@ -1,5 +1,5 @@
 import assert from 'node:assert';
-import { createServer } from '../server.mjs';
+import { createServer, computePaidWeeklyBreakdown } from '../server.mjs';
 
 process.env.SM_DISABLE_TELEMETRY_TIMER = '1';
 
@@ -18,6 +18,7 @@ async function runDashboardApiTests() {
     assert(Array.isArray(data1.sessions), 'sessions must be an array');
     assert(data1.system && typeof data1.system.cpuPct === 'number', 'system.cpuPct must be a number');
     assert(data1.integrations && data1.integrations.freeLlm, 'integrations.freeLlm must be present');
+    assert(data1.integrations.paidWeeklyBreakdown && Array.isArray(data1.integrations.paidWeeklyBreakdown.sessions), 'integrations.paidWeeklyBreakdown.sessions must be an array');
     assert(Array.isArray(data1.integrations.freeLlm.providers), 'integrations.freeLlm.providers must be an array');
     assert(Array.isArray(data1.errors), 'errors must be an array');
     console.log('✅ GET /api/dashboard?range=1h schema passed');
@@ -57,6 +58,45 @@ async function runDashboardApiTests() {
     const refData2 = await ref2.json();
     assert.strictEqual(refData2.cooldown, true);
     console.log('✅ POST /api/dashboard/refresh + 2s cooldown passed');
+
+    // 5. Unit test computePaidWeeklyBreakdown proportional allocation and sorting
+    const nowMs = Date.parse('2026-12-13T06:00:00Z');
+    const hRecent = String(Math.floor(Date.parse('2026-12-13T05:00:00Z') / 3600000));
+    const hOld = String(Math.floor(Date.parse('2026-12-01T00:00:00Z') / 3600000));
+    const mockSessions = [
+      {
+        id: 's1', source: 'agy', title: 'Heavy Gemini', model: 'Gemini 4 Neon', modelGroup: 'gemini', status: 'running', clickable: true,
+        hourlyBuckets: { [hRecent]: { i: 3000, c: 0, o: 0 }, [hOld]: { i: 999999, c: 0, o: 0 } }
+      },
+      {
+        id: 's2', source: 'agy', title: 'Light Gemini', model: 'Gemini 4 Hydrogen', modelGroup: 'gemini', status: 'idle', clickable: true,
+        hourlyBuckets: { [hRecent]: { i: 1000, c: 0, o: 0 } }
+      },
+      {
+        id: 's3', source: 'agy', title: 'Claude Heavy', model: 'Claude Opus 5.5', modelGroup: 'claude_gpt', status: 'idle', clickable: true,
+        hourlyBuckets: { [hRecent]: { i: 500, c: 0, o: 100 } }
+      }
+    ];
+    const mockQuotas = [
+      {
+        displayName: 'Gemini Models',
+        buckets: [{ window: 'weekly', remainingFraction: 0.6, resetTime: '2026-12-20T00:00:00Z' }]
+      },
+      {
+        displayName: 'Claude and GPT models',
+        buckets: [{ window: 'weekly', remainingFraction: 0.0, resetTime: '2026-12-19T00:00:00Z' }]
+      }
+    ];
+    const bd = computePaidWeeklyBreakdown(mockSessions, mockQuotas, nowMs);
+    assert.strictEqual(bd.groups.gemini.usedPct, 40.0);
+    assert.strictEqual(bd.groups.claude_gpt.usedPct, 100.0);
+    assert.strictEqual(bd.sessions[0].id, 's3');
+    assert.strictEqual(bd.sessions[0].estQuotaPct, 100.0);
+    assert.strictEqual(bd.sessions[1].id, 's1');
+    assert.strictEqual(bd.sessions[1].estQuotaPct, 30.0);
+    assert.strictEqual(bd.sessions[2].id, 's2');
+    assert.strictEqual(bd.sessions[2].estQuotaPct, 10.0);
+    console.log('✅ computePaidWeeklyBreakdown allocation & sorting passed');
 
     console.log('\n🎉 ALL DASHBOARD API TESTS PASSED!');
   } finally {

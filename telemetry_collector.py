@@ -218,9 +218,15 @@ def parse_agy_transcript_incremental(
         "output_tokens": 0,
         "context_tokens": 0,
         "turns": 0,
+        "hourly_buckets": {},
     }
+    if isinstance(cache_entry, dict) and isinstance(cache_entry.get("metrics"), dict) and "hourly_buckets" not in cache_entry["metrics"]:
+        cache_entry = None
     entry, lines, _ = _read_incremental_lines(path, cache_entry, initial)
     m = dict(entry["metrics"])
+    buckets = m.get("hourly_buckets")
+    if not isinstance(buckets, dict):
+        buckets = {}
     for raw in lines:
         try:
             obj = json.loads(raw)
@@ -240,6 +246,18 @@ def parse_agy_transcript_incremental(
             m["turns"] = _safe_int(m.get("turns"), 0) + 1
             if inp + cache > 0:
                 m["context_tokens"] = inp + cache
+            ts_ep = _parse_to_epoch(obj.get("created_at"))
+            if ts_ep > 0 and (inp + cache + out) > 0:
+                h_key = str(int(ts_ep // 3600))
+                b = buckets.get(h_key) if isinstance(buckets.get(h_key), dict) else {"i": 0, "c": 0, "o": 0}
+                b["i"] = _safe_int(b.get("i"), 0) + inp
+                b["c"] = _safe_int(b.get("c"), 0) + cache
+                b["o"] = _safe_int(b.get("o"), 0) + out
+                buckets[h_key] = b
+    if len(buckets) > 200:
+        min_h = int(time.time() // 3600) - 192
+        buckets = {k: v for k, v in buckets.items() if _safe_int(k, 0) >= min_h}
+    m["hourly_buckets"] = buckets
     entry["metrics"] = m
     return entry, m
 
@@ -372,6 +390,13 @@ def _friendly_model_name(model_id: str) -> str:
     return MODEL_ALIASES.get(model_id, model_id or "Unknown")
 
 
+def _model_group(model_id: str) -> str:
+    mid = (model_id or "").upper()
+    if any(k in mid for k in ("M402", "M403", "M405", "M35", "M26", "OPENAI", "CLAUDE", "GPT")):
+        return "claude_gpt"
+    return "gemini"
+
+
 def _context_limit_for_model(model_id: str) -> int:
     if model_id in MODEL_CONTEXT_LIMITS:
         return MODEL_CONTEXT_LIMITS[model_id]
@@ -491,6 +516,8 @@ def _collect_agy_root_sessions(
             "status": "running" if is_running else "idle",
             "steps": _safe_int(steps, 0),
             "model": _friendly_model_name(model_enum),
+            "modelGroup": _model_group(model_enum),
+            "hourlyBuckets": t_metrics.get("hourly_buckets") if isinstance(t_metrics.get("hourly_buckets"), dict) else {},
             "inputTokens": _safe_int(t_metrics.get("input_tokens"), 0),
             "cacheReadTokens": _safe_int(t_metrics.get("cache_read_tokens"), 0),
             "outputTokens": _safe_int(t_metrics.get("output_tokens"), 0),

@@ -49,6 +49,7 @@ class TestTelemetryCollector(unittest.TestCase):
             p.write_text(
                 json.dumps({
                     "type": "PLANNER_RESPONSE",
+                    "created_at": "2026-12-13T05:00:00Z",
                     "input_tokens": 10,
                     "cache_read_tokens": 20,
                     "output_tokens": 5,
@@ -58,6 +59,7 @@ class TestTelemetryCollector(unittest.TestCase):
             entry3, m3 = tc.parse_agy_transcript_incremental(str(p), entry2)
             self.assertEqual(m3["input_tokens"], 10)
             self.assertEqual(m3["context_tokens"], 30)
+            self.assertTrue(isinstance(m3.get("hourly_buckets"), dict) and len(m3["hourly_buckets"]) == 1)
 
     def test_claude_and_codex_parsers(self):
         with tempfile.TemporaryDirectory() as tmp:

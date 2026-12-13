@@ -77,6 +77,7 @@ function run() {
   assert(dashJs.includes('SessionManagerDashboard'), 'dashboard.js should expose SessionManagerDashboard');
   assert(dashJs.includes('/api/dashboard'), 'dashboard.js should query /api/dashboard');
   assert(dashJs.includes('freeLlm'), 'dashboard.js should render freeLlm section');
+  assert(dashJs.includes('paidWeeklyBreakdown'), 'dashboard.js should render paidWeeklyBreakdown section');
   assert(dashJs.includes('dash-sessions-tbody-slot'), 'dashboard.js should patch session tbody without destroying search input IME');
 
   const css = fs.readFileSync(cssPath, 'utf8');

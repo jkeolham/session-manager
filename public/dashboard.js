@@ -9,6 +9,8 @@
   let sessionFilter = 'all';
   let sessionSort = 'recent';
   let sessionSearch = '';
+  let weeklyGroupFilter = 'all';
+  let weeklyBreakdownOpen = true;
   let lastPayload = null;
   let isFetching = false;
   let shellMounted = false;
@@ -116,7 +118,75 @@
     return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="xMidYMid meet">${gridLines}${paths}${xLabels}</svg>`;
   }
 
-  function renderFreeLlmHtml(freeLlm, quotas) {
+  function renderWeeklyBreakdownHtml(paidWeeklyBreakdown) {
+    const bd = paidWeeklyBreakdown || {};
+    const groups = bd.groups || {};
+    const allItems = Array.isArray(bd.sessions) ? bd.sessions : [];
+    const items = weeklyGroupFilter === 'all'
+      ? allItems
+      : allItems.filter((item) => item.modelGroup === weeklyGroupFilter);
+
+    const gGem = groups.gemini || { usedPct: 0 };
+    const gCla = groups.claude_gpt || { usedPct: 0 };
+
+    const groupTabs = [
+      ['all', `전체 (${allItems.length})`],
+      ['gemini', `Gemini (${gGem.usedPct || 0}% 소모)`],
+      ['claude_gpt', `Claude·GPT (${gCla.usedPct || 0}% 소모)`],
+    ].map(([k, label]) =>
+      `<button type="button" class="dash-seg-btn ${weeklyGroupFilter === k ? 'active' : ''}" data-weekly-group="${k}">${escapeHtml(label)}</button>`
+    ).join('');
+
+    const rows = items.slice(0, 20).map((item, idx) => {
+      const pct = Number(item.estQuotaPct || 0);
+      const barWidth = Math.min(100, Math.max(2, pct));
+      const cls = pct >= 30 ? 'err' : (pct >= 10 ? 'warn' : 'info');
+      const gLabel = item.modelGroup === 'claude_gpt' ? 'Claude·GPT' : 'Gemini';
+      return `
+        <tr class="dash-session-row ${item.clickable ? 'clickable' : ''}" data-weekly-cid="${escapeHtml(item.id)}" data-clickable="${item.clickable ? '1' : '0'}">
+          <td><strong>#${idx + 1}</strong></td>
+          <td><div class="dash-session-title" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</div></td>
+          <td><span class="dash-badge dash-badge-info">${escapeHtml(gLabel)}</span> <span style="font-size:11px;color:var(--text-secondary);">${escapeHtml(item.model)}</span></td>
+          <td style="min-width:130px;">
+            <div style="display:flex;justify-content:space-between;font-size:11.5px;margin-bottom:3px;">
+              <strong>${pct.toFixed(1)}%p</strong>
+              <span style="color:var(--text-secondary);">주간 추정</span>
+            </div>
+            <div class="dash-progress-bar"><div class="dash-progress-fill dash-fill-${cls}" style="width:${barWidth}%"></div></div>
+          </td>
+          <td>
+            <div><strong>${formatTokens(item.weeklyTotalTokens)}</strong></div>
+            <div style="font-size:10.5px;color:var(--text-secondary);">In ${formatTokens(item.weeklyInputTokens)} · Out ${formatTokens(item.weeklyOutputTokens)}</div>
+          </td>
+        </tr>
+      `;
+    }).join('');
+
+    return `
+      <details id="dash-weekly-details" class="dash-weekly-details" ${weeklyBreakdownOpen ? 'open' : ''}>
+        <summary class="dash-weekly-summary">
+          <span>🔥 유료 모델 주간 쿼터 소모 세션 순위 (소모량순)</span>
+          <span class="dash-badge dash-badge-info">${items.length}개 세션</span>
+        </summary>
+        <div class="dash-weekly-body">
+          <div class="dash-toolbar" style="margin-bottom:8px;">
+            <div class="dash-segmented">${groupTabs}</div>
+            <span style="font-size:11px;color:var(--text-secondary);">주간 윈도우(resetTime - 7일) 내 실측 토큰 비중 기반 추정 기여도(%p)</span>
+          </div>
+          <div class="dash-table-wrap">
+            <table class="dash-table">
+              <thead>
+                <tr><th>순위</th><th>세션</th><th>모델 / 그룹</th><th>추정 쿼터 소모</th><th>주간 소모 토큰</th></tr>
+              </thead>
+              <tbody>${rows || '<tr><td colspan="5" style="text-align:center;color:var(--text-secondary);padding:14px;">현재 주간 윈도우 내 유료 모델 소모 세션이 없습니다.</td></tr>'}</tbody>
+            </table>
+          </div>
+        </div>
+      </details>
+    `;
+  }
+
+  function renderFreeLlmHtml(freeLlm, quotas, paidWeeklyBreakdown) {
     const providers = (freeLlm && freeLlm.providers) || [];
     const casual = (freeLlm && freeLlm.casualQuota) || { used: 0, limit: 10, remaining: 10, date: '-' };
     const enabled = !!(freeLlm && freeLlm.enabled);
@@ -224,6 +294,7 @@
         <div>
           <div style="font-size:12px;color:var(--text-secondary);margin-bottom:6px;font-weight:600;">⚡ Antigravity 유료 모델 쿼터</div>
           <div class="dash-pill-grid">${paidQuotaHtml}</div>
+          ${renderWeeklyBreakdownHtml(paidWeeklyBreakdown)}
         </div>
       </div>
     `;
@@ -424,6 +495,34 @@
         }
       });
     }
+
+    const freeSlot = view.querySelector('#dash-freellm-slot');
+    if (freeSlot) {
+      freeSlot.addEventListener('click', (e) => {
+        const grpBtn = e.target.closest('[data-weekly-group]');
+        if (grpBtn) {
+          weeklyGroupFilter = grpBtn.getAttribute('data-weekly-group') || 'all';
+          if (lastPayload) {
+            const integ = lastPayload.integrations || {};
+            freeSlot.innerHTML = renderFreeLlmHtml(integ.freeLlm, integ.quotas, integ.paidWeeklyBreakdown);
+          }
+          return;
+        }
+        const row = e.target.closest('.dash-session-row[data-weekly-cid][data-clickable="1"]');
+        if (row) {
+          const cid = row.getAttribute('data-weekly-cid');
+          if (cid && typeof onSelectSessionId === 'function') {
+            closeDashboard();
+            onSelectSessionId(cid);
+          }
+        }
+      });
+      freeSlot.addEventListener('toggle', (e) => {
+        if (e.target && e.target.id === 'dash-weekly-details') {
+          weeklyBreakdownOpen = !!e.target.open;
+        }
+      }, true);
+    }
   }
 
   function render(data) {
@@ -524,7 +623,7 @@
 
     const freeSlot = document.getElementById('dash-freellm-slot');
     if (freeSlot) {
-      freeSlot.innerHTML = renderFreeLlmHtml(integ.freeLlm, integ.quotas);
+      freeSlot.innerHTML = renderFreeLlmHtml(integ.freeLlm, integ.quotas, integ.paidWeeklyBreakdown);
     }
 
     updateSessionsTableOnly(data.sessions);

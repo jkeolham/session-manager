@@ -23,6 +23,81 @@ const DASHBOARD_CACHE_TTL_MS = 3000;
 const DASHBOARD_REFRESH_COOLDOWN_MS = 2000;
 const DASHBOARD_ALLOWED_RANGES = new Set(['1h', '6h', '24h']);
 
+export function computePaidWeeklyBreakdown(sessions = [], quotaGroups = [], nowMs = Date.now()) {
+  const defaultWindowStart = nowMs - 7 * 86400 * 1000;
+  const groups = {
+    gemini: { label: 'Gemini Models', usedPct: 0, remainingPct: 100, resetTime: null, windowStartMs: defaultWindowStart },
+    claude_gpt: { label: 'Claude & GPT', usedPct: 0, remainingPct: 100, resetTime: null, windowStartMs: defaultWindowStart }
+  };
+
+  for (const g of (Array.isArray(quotaGroups) ? quotaGroups : [])) {
+    const name = String(g?.displayName || '').toLowerCase();
+    const gKey = name.includes('gemini') ? 'gemini' : ((name.includes('claude') || name.includes('gpt')) ? 'claude_gpt' : null);
+    if (!gKey) continue;
+    const buckets = Array.isArray(g?.buckets) ? g.buckets : (g?.quotaInfo ? [g.quotaInfo] : []);
+    const weekly = buckets.find((b) => String(b?.window || '').toLowerCase() === 'weekly' || String(b?.bucketId || '').includes('weekly')) || buckets[0];
+    if (!weekly) continue;
+    const remFrac = typeof weekly.remainingFraction === 'number' ? Math.max(0, Math.min(1, weekly.remainingFraction)) : 1;
+    const resetMs = weekly.resetTime ? Date.parse(weekly.resetTime) : NaN;
+    groups[gKey] = {
+      label: g.displayName || groups[gKey].label,
+      usedPct: Math.round((1 - remFrac) * 1000) / 10,
+      remainingPct: Math.round(remFrac * 1000) / 10,
+      resetTime: weekly.resetTime || null,
+      windowStartMs: Number.isFinite(resetMs) ? (resetMs - 7 * 86400 * 1000) : defaultWindowStart
+    };
+  }
+
+  const perSession = [];
+  const groupWeightTotals = { gemini: 0, claude_gpt: 0 };
+
+  for (const s of (Array.isArray(sessions) ? sessions : [])) {
+    if (!s || s.source !== 'agy') continue;
+    const gKey = s.modelGroup === 'claude_gpt' ? 'claude_gpt' : 'gemini';
+    const minHour = Math.floor(groups[gKey].windowStartMs / 3600000);
+    const buckets = (s.hourlyBuckets && typeof s.hourlyBuckets === 'object') ? s.hourlyBuckets : {};
+    let wi = 0, wc = 0, wo = 0;
+    for (const [hStr, b] of Object.entries(buckets)) {
+      if (Number(hStr) < minHour || !b || typeof b !== 'object') continue;
+      wi += Number(b.i || 0);
+      wc += Number(b.c || 0);
+      wo += Number(b.o || 0);
+    }
+    const weighted = wi + wo * 4 + wc * 0.1;
+    if (weighted <= 0) continue;
+    groupWeightTotals[gKey] += weighted;
+    perSession.push({
+      id: s.id,
+      title: s.title || s.id,
+      model: s.model || 'Unknown',
+      modelGroup: gKey,
+      status: s.status || 'idle',
+      clickable: !!s.clickable,
+      weeklyInputTokens: wi,
+      weeklyCacheReadTokens: wc,
+      weeklyOutputTokens: wo,
+      weeklyTotalTokens: wi + wc + wo,
+      _weighted: weighted
+    });
+  }
+
+  for (const item of perSession) {
+    const gTotal = groupWeightTotals[item.modelGroup] || 0;
+    const usedPct = groups[item.modelGroup]?.usedPct || 0;
+    item.estQuotaPct = (gTotal > 0 && usedPct > 0)
+      ? Math.round((item._weighted / gTotal) * usedPct * 10) / 10
+      : 0;
+    delete item._weighted;
+  }
+
+  perSession.sort((a, b) => (b.estQuotaPct - a.estQuotaPct) || (b.weeklyTotalTokens - a.weeklyTotalTokens));
+
+  return {
+    groups,
+    sessions: perSession.slice(0, 30)
+  };
+}
+
 const ALLOWED_UPLOAD_EXTS = new Set([
   '.png', '.jpg', '.jpeg', '.gif', '.webp',
   '.pdf', '.txt', '.md', '.json', '.log',
@@ -374,6 +449,12 @@ export function createServer(options = {}) {
     const [telemetry, usage] = await Promise.all([collectorPromise, usagePromise]);
     if (!telemetry.integrations) telemetry.integrations = {};
     telemetry.integrations.quotas = usage.groups;
+    telemetry.integrations.paidWeeklyBreakdown = computePaidWeeklyBreakdown(telemetry.sessions || [], usage.groups || []);
+    if (Array.isArray(telemetry.sessions)) {
+      for (const s of telemetry.sessions) {
+        if (s && 'hourlyBuckets' in s) delete s.hourlyBuckets;
+      }
+    }
     if (!Array.isArray(telemetry.errors)) telemetry.errors = [];
     if (!usage.ok && usage.error) {
       telemetry.errors.push({ section: 'integrations.quotas', message: usage.error });
