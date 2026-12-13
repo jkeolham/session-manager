@@ -1277,6 +1277,10 @@
       console.warn('Composer reset error:', e);
     }
     currentSession = session;
+    userOverrodeModelForCid = null;
+    if (session.activeModel && session.cid) {
+      syncSessionModel(session.activeModel, session.cid);
+    }
     localStorage.setItem('active_session', JSON.stringify(session));
 
     // Reset pagination state
@@ -2220,6 +2224,11 @@
               }
             }
 
+            if (data.activeModel && cid) {
+              if (currentSession) currentSession.activeModel = data.activeModel;
+              syncSessionModel(data.activeModel, cid);
+            }
+
             // Ensure typing indicator is removed if assistant turn is present
             const hasAssistantTurn = data.turns.some(t => t.role === 'assistant');
             if (hasAssistantTurn && typingEl) {
@@ -2947,6 +2956,7 @@
         const errData = await res.json();
         throw new Error(errData.error || `HTTP ${res.status}`);
       }
+      userOverrodeModelForCid = null;
     } catch (err) {
       const msg = err && err.message ? err.message : '';
       if (msg && (msg.includes('not found') || msg.includes('No conversation'))) {
@@ -4502,6 +4512,31 @@
   ];
 
   let selectedModelId = localStorage.getItem(MODEL_STORAGE_KEY) || DEFAULT_MODEL_ID;
+  let userOverrodeModelForCid = null;
+
+  function inferEffortFromModelId(id) {
+    const s = String(id || '').toLowerCase();
+    if (s.endsWith('-low')) return 'low';
+    if (s.endsWith('-medium') || s.endsWith('-mid')) return 'mid';
+    if (s.endsWith('-xhigh')) return 'xhigh';
+    if (s.endsWith('-max')) return 'max';
+    if (s.endsWith('-high')) return 'high';
+    return DEFAULT_EFFORT;
+  }
+
+  function syncSessionModel(activeModelEnum, targetCid) {
+    if (!activeModelEnum || !targetCid) return;
+    if (userOverrodeModelForCid === targetCid) return;
+    const matched = availableModels.find(m => !m.disabled && m.model === activeModelEnum);
+    if (!matched) return;
+    const nextEffort = inferEffortFromModelId(matched.id);
+    if (selectedModelId === matched.id && selectedEffort === nextEffort) return;
+    selectedModelId = matched.id;
+    selectedEffort = nextEffort;
+    updateEffortControlUI();
+    updateModelChipDisplay();
+    renderModelList();
+  }
 
   function getModelBaseId(id) {
     return String(id || '').replace(/-(low|medium|high|xhigh|max|thinking|disabled)$/i, '');
@@ -4552,6 +4587,9 @@
   function setEffort(effort) {
     selectedEffort = effort;
     localStorage.setItem(EFFORT_STORAGE_KEY, selectedEffort);
+    if (currentSession && currentSession.cid) {
+      userOverrodeModelForCid = currentSession.cid;
+    }
     updateEffortControlUI();
 
     const current = getSelectedModel();
@@ -4651,6 +4689,13 @@
         itemEl.addEventListener('click', () => {
           selectedModelId = effectiveModel.id;
           localStorage.setItem(MODEL_STORAGE_KEY, selectedModelId);
+          if (currentSession && currentSession.cid) {
+            userOverrodeModelForCid = currentSession.cid;
+          }
+          if (currentSession && currentSession.activeModel && currentSession.cid) {
+            syncSessionModel(currentSession.activeModel, currentSession.cid);
+          }
+          updateEffortControlUI();
           updateModelChipDisplay();
           renderModelList();
           closeModelPicker();
@@ -4678,6 +4723,10 @@
               localStorage.setItem(MODEL_STORAGE_KEY, selectedModelId);
             }
           }
+          if (currentSession && currentSession.activeModel && currentSession.cid) {
+            syncSessionModel(currentSession.activeModel, currentSession.cid);
+          }
+          updateEffortControlUI();
           updateModelChipDisplay();
           renderModelList();
         }
@@ -4749,6 +4798,11 @@
       resetPromptHistoryNavigation();
     }
     currentSession = null;
+    userOverrodeModelForCid = null;
+    selectedModelId = localStorage.getItem(MODEL_STORAGE_KEY) || DEFAULT_MODEL_ID;
+    selectedEffort = localStorage.getItem(EFFORT_STORAGE_KEY) || DEFAULT_EFFORT;
+    updateEffortControlUI();
+    updateModelChipDisplay();
     localStorage.removeItem('active_session');
 
     // Disconnect active SSE stream

@@ -224,6 +224,7 @@ function run() {
   assert(js.includes("DEFAULT_MODEL_ID = 'gemini-4-hydrogen-medium'") && js.includes("DEFAULT_EFFORT = 'mid'"), 'mobile.js should set Gemini 4 Hydrogen (Mid) as N100 default policy');
   assert(js.includes('free-llm-banner') && js.includes('usedFreeLlm'), 'mobile.js should highlight external free LLM work responses');
   assert(css.includes('.message.assistant.free-llm .bubble'), 'mobile.css should style .message.assistant.free-llm .bubble');
+  assert(js.includes('syncSessionModel') && js.includes('data.activeModel'), 'mobile.js should sync model picker with session activeModel from server');
 
   // PWA checks
   const manifestPath = path.join(__dirname, '../public/manifest.json');

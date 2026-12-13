@@ -1,4 +1,6 @@
-import os, glob, sqlite3, datetime, json, sys, time
+import os, glob, sqlite3, datetime, json, sys, time, re
+
+MODEL_ENUM_RE = re.compile(rb"MODEL_PLACEHOLDER_M\d+|MODEL_OPENAI_[A-Z0-9_]+")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CUSTOM_TITLES_PATH = os.path.join(BASE_DIR, "data", "custom_titles.json")
@@ -43,6 +45,21 @@ def load_custom_titles():
     except Exception:
         pass
     return {}
+
+def _extract_active_model(db_path):
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=0.5)
+        for row in conn.execute("SELECT * FROM gen_metadata ORDER BY rowid DESC LIMIT 20"):
+            for val in row:
+                blob = val if isinstance(val, bytes) else str(val).encode("utf-8", errors="ignore")
+                found = MODEL_ENUM_RE.findall(blob)
+                if found:
+                    conn.close()
+                    return found[-1].decode("ascii", errors="ignore")
+        conn.close()
+    except Exception:
+        pass
+    return None
 
 def get_all_titles():
     titles = {}
@@ -151,7 +168,8 @@ def get_sessions():
             "isRecent": is_recent,
             "status": status,
             "size_kb": size_kb,
-            "steps": t_info.get("steps", 0) if t_info else 0
+            "steps": t_info.get("steps", 0) if t_info else 0,
+            "activeModel": _extract_active_model(fpath)
         })
 
     sessions.sort(key=lambda x: x["mtime"], reverse=True)

@@ -899,6 +899,32 @@ export function createServer(options = {}) {
         return;
       }
 
+function getSessionActiveModel(cid) {
+  if (!cid || !/^[0-9a-f]{8}-[0-9a-f-]{27}$/.test(cid)) return null;
+  const dbPath = path.join(os.homedir(), '.gemini/antigravity-cli/conversations', `${cid}.db`);
+  if (!fs.existsSync(dbPath)) return null;
+  try {
+    const { DatabaseSync } = require('node:sqlite');
+    const db = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      const rows = db.prepare('SELECT * FROM gen_metadata ORDER BY rowid DESC LIMIT 20').all();
+      for (const row of rows) {
+        for (const val of Object.values(row)) {
+          if (val === null || val === undefined) continue;
+          const str = Buffer.isBuffer(val) ? val.toString('latin1') : String(val);
+          const matches = str.match(/MODEL_PLACEHOLDER_M\d+|MODEL_OPENAI_[A-Z0-9_]+/g);
+          if (matches && matches.length > 0) {
+            return matches[matches.length - 1];
+          }
+        }
+      }
+    } finally {
+      db.close();
+    }
+  } catch (e) {}
+  return null;
+}
+
 function mergeTrajectoryErrors(parsed, errors, limit = 100, before = null) {
   if (!Array.isArray(errors) || errors.length === 0) return parsed;
   const baseTurns = Array.isArray(parsed?.turns) ? [...parsed.turns] : [];
@@ -959,9 +985,11 @@ function mergeTrajectoryErrors(parsed, errors, limit = 100, before = null) {
             } catch (e) {}
           }
           if (parsed.turns && parsed.turns.length > 0) {
+            const activeModel = resolvedCid ? getSessionActiveModel(resolvedCid) : null;
             sendJson(res, 200, {
               session,
               cid,
+              activeModel,
               turns: parsed.turns,
               totalCount: parsed.totalCount,
               hasEarlier: parsed.hasEarlier,

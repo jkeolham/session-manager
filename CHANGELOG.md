@@ -1,5 +1,13 @@
 # Session Manager Changelog
 
+## [v1.3.76] - 2026-12-13
+### 🔄 세션별 실제 적용 모델 자동 동기화 (`remote-sessions.py`, `server.mjs`, `public/mobile.js`)
+- **백엔드 세션 실제 모델(`activeModel`) 조회 연동**:
+  - `remote-sessions.py` (`_extract_active_model`) 및 `server.mjs` (`getSessionActiveModel` via `node:sqlite`)에서 각 대화 DB(`gen_metadata`)에 기록된 실제 모델 enum(`MODEL_PLACEHOLDER_M...`)을 조회해 `/api/sessions` 및 `/api/transcript` 응답(`activeModel`)에 포함
+- **프론트엔드 모델 피커 & Effort 자동 동기화 (`public/mobile.js`)**:
+  - `syncSessionModel()`, `inferEffortFromModelId()` 도입: 세션을 열거나 동기화할 때(`selectSession`, `syncActiveSession`, `fetchServerModels`) 해당 세션에 실제로 적용된 모델과 추론 강도(`Low`/`Mid`/`High`/`XHigh`/`Max`)로 하단 모델 칩과 모델 선택창 체크 상태를 즉시 일치시킴
+  - 사용자가 세션 매니저에서 직접 모델을 변경한 경우에는 `userOverrodeModelForCid` 가드로 전송 전까지 사용자 선택을 보존하고, 전송 후 다시 서버 상태와 동기화
+
 ## [v1.3.75] - 2026-12-13
 ### 🤖 N100 시스템 기본 모델 정책 통일(`Gemini 4 Hydrogen (Mid)`) & 외부 무료 LLM 답변 배경색 구분
 - **백엔드·브릿지·텔레메트리 기본 모델 전환 (`bridge/bridge.py`, `daemon-bridge.js`, `server.mjs`, `telemetry_collector.py`)**:
