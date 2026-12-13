@@ -911,7 +911,9 @@ function getSessionActiveModel(cid) {
       for (const row of rows) {
         for (const val of Object.values(row)) {
           if (val === null || val === undefined) continue;
-          const str = Buffer.isBuffer(val) ? val.toString('latin1') : String(val);
+          const str = (val instanceof Uint8Array || Buffer.isBuffer(val))
+            ? Buffer.from(val.buffer, val.byteOffset, val.byteLength).toString('latin1')
+            : String(val);
           const matches = str.match(/MODEL_PLACEHOLDER_M\d+|MODEL_OPENAI_[A-Z0-9_]+/g);
           if (matches && matches.length > 0) {
             return matches[matches.length - 1];
