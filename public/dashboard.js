@@ -703,12 +703,14 @@
     const headerBadge = document.getElementById('current-session-badge');
     const chatSearchBar = document.getElementById('chat-search-bar');
     const btnScrollBottom = document.getElementById('btn-scroll-bottom');
+    const btnOpenDash = document.getElementById('btn-open-dashboard');
 
     if (emptyState) emptyState.style.display = 'none';
     if (chatHistory) chatHistory.style.display = 'none';
     if (composer) composer.style.display = 'none';
     if (chatSearchBar) chatSearchBar.classList.remove('visible');
     if (btnScrollBottom) btnScrollBottom.classList.remove('visible');
+    if (btnOpenDash) btnOpenDash.classList.add('active');
     if (view) {
       view.style.display = 'flex';
       if (lastPayload) {
@@ -736,9 +738,11 @@
     const view = document.getElementById('dashboard-view');
     const chatHistory = document.getElementById('chat-history');
     const composer = document.getElementById('composer');
+    const btnOpenDash = document.getElementById('btn-open-dashboard');
     if (view) view.style.display = 'none';
     if (chatHistory) chatHistory.style.display = '';
     if (composer) composer.style.display = '';
+    if (btnOpenDash) btnOpenDash.classList.remove('active');
   }
 
   document.addEventListener('visibilitychange', () => {

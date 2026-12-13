@@ -58,6 +58,10 @@ function run() {
   assert(html.includes('btn-history-prev'), 'index.html must include btn-history-prev');
   assert(html.includes('btn-history-next'), 'index.html must include btn-history-next');
   assert(html.includes('btn-open-dashboard'), 'index.html must include btn-open-dashboard');
+  const headerActionsMatch = html.match(/id="header-actions"[\s\S]*?<\/header>/);
+  assert(headerActionsMatch && headerActionsMatch[0].includes('id="btn-open-dashboard"'), 'btn-open-dashboard must be placed inside #header-actions');
+  const emptyStateMatch = html.match(/id="empty-state"[\s\S]*?id="dashboard-view"/);
+  assert(emptyStateMatch && !emptyStateMatch[0].includes('id="btn-open-dashboard"'), 'btn-open-dashboard should be moved out of #empty-state');
   assert(html.includes('dashboard-view'), 'index.html must include dashboard-view');
   assert(html.includes('dashboard.css'), 'index.html must include dashboard.css');
   assert(html.includes('dashboard.js'), 'index.html must include dashboard.js');

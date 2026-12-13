@@ -4736,27 +4736,34 @@
     const btnOpenDashboard = document.getElementById('btn-open-dashboard');
     if (btnOpenDashboard) {
       btnOpenDashboard.addEventListener('click', () => {
-        if (window.SessionManagerDashboard) {
-          window.SessionManagerDashboard.openDashboard({
-            onNavigateHome: () => showWelcomeDashboard(),
-            onSelectSessionId: (cid) => {
-              const flat = [
-                ...(allSessions.remoteControl || []),
-                ...(allSessions.agy || []),
-                ...(allSessions.claude || []),
-                ...(allSessions.codex || []),
-                ...(allSessions.other || [])
-              ];
-              const target = flat.find((s) => s.cid === cid || s.id === cid) || {
-                cid,
-                name: `rc_${cid.slice(0, 8)}`,
-                title: cid.slice(0, 8),
-                type: 'remote'
-              };
-              selectSession(target);
-            }
-          });
+        if (!window.SessionManagerDashboard) return;
+        if (window.SessionManagerDashboard.isOpen()) {
+          if (currentSession) {
+            selectSession(currentSession);
+          } else {
+            showWelcomeDashboard();
+          }
+          return;
         }
+        window.SessionManagerDashboard.openDashboard({
+          onNavigateHome: () => showWelcomeDashboard(),
+          onSelectSessionId: (cid) => {
+            const flat = [
+              ...(allSessions.remoteControl || []),
+              ...(allSessions.agy || []),
+              ...(allSessions.claude || []),
+              ...(allSessions.codex || []),
+              ...(allSessions.other || [])
+            ];
+            const target = flat.find((s) => s.cid === cid || s.id === cid) || {
+              cid,
+              name: `rc_${cid.slice(0, 8)}`,
+              title: cid.slice(0, 8),
+              type: 'remote'
+            };
+            selectSession(target);
+          }
+        });
       });
     }
   }
