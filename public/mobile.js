@@ -4729,11 +4729,84 @@
           updateEffortControlUI();
           updateModelChipDisplay();
           renderModelList();
+          populateBulkModelSelect();
         }
       }
     } catch (e) {
       // Keep presets
     }
+  }
+
+  function populateBulkModelSelect() {
+    const sel = document.getElementById('bulk-model-select');
+    if (!sel) return;
+    const prevVal = sel.value;
+    const enabledModels = availableModels.filter(m => !m.disabled);
+    sel.innerHTML = enabledModels.map(m =>
+      `<option value="${escapeHtml(m.id)}">${escapeHtml(m.displayName)}</option>`
+    ).join('');
+    const defModel = enabledModels.find(m => m.isDefault) || enabledModels.find(m => m.id === selectedModelId) || enabledModels[0];
+    if (prevVal && enabledModels.some(m => m.id === prevVal)) {
+      sel.value = prevVal;
+    } else if (defModel) {
+      sel.value = defModel.id;
+    }
+  }
+
+  function initBulkModelApply() {
+    const sel = document.getElementById('bulk-model-select');
+    const btn = document.getElementById('btn-apply-all-models');
+    if (!sel || !btn) return;
+    populateBulkModelSelect();
+
+    btn.addEventListener('click', async () => {
+      const targetId = sel.value;
+      const targetModel = availableModels.find(m => m.id === targetId && !m.disabled);
+      if (!targetModel) {
+        showToast('적용할 유효한 모델을 선택해 주세요.');
+        return;
+      }
+      if (!confirm(`N100의 모든 세션 및 기본 모델을 "${targetModel.displayName}"(으)로 일괄 교체할까요?`)) {
+        return;
+      }
+
+      const effort = inferEffortFromModelId(targetModel.id);
+      btn.disabled = true;
+      const origText = btn.textContent;
+      btn.textContent = '적용 중...';
+      try {
+        const res = await fetch('/api/models/apply-all', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            modelId: targetModel.id,
+            model: targetModel.model,
+            displayName: targetModel.displayName,
+            effort
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+
+        selectedModelId = targetModel.id;
+        selectedEffort = effort;
+        userOverrodeModelForCid = null;
+        localStorage.setItem(MODEL_STORAGE_KEY, selectedModelId);
+        localStorage.setItem(EFFORT_STORAGE_KEY, selectedEffort);
+
+        updateEffortControlUI();
+        updateModelChipDisplay();
+        renderModelList();
+        await fetchSessions();
+        const cntText = data.sessionCount ? ` (${data.sessionCount}개 세션)` : '';
+        showToast(`✅ 모든 세션${cntText}의 모델이 ${targetModel.displayName}(으)로 교체되었습니다.`);
+      } catch (err) {
+        alert(`일괄 변경 실패: ${err.message}`);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = origText;
+      }
+    });
   }
 
   let selectedAgentRole = localStorage.getItem('session_manager_agent_role') || 'full';
@@ -4979,6 +5052,7 @@
     }
 
     initUsageModal();
+    initBulkModelApply();
     fetchServerModels();
   }
 

@@ -237,6 +237,17 @@
           </svg>
           기존 세션 목록 열기
         </button>
+
+        <div class="bulk-model-card" aria-label="모든 세션 모델 일괄 교체">
+          <div class="bulk-model-header">
+            <span class="bulk-model-title">🤖 모든 세션 모델 일괄 교체</span>
+            <span class="bulk-model-desc">기존 모든 세션과 새 대화의 기본 모델을 한 번에 변경합니다</span>
+          </div>
+          <div class="bulk-model-controls">
+            <select id="bulk-model-select" class="bulk-model-select" aria-label="일괄 적용할 모델 선택"></select>
+            <button id="btn-apply-all-models" class="bulk-model-apply-btn" type="button">전체 적용</button>
+          </div>
+        </div>
       </div>
       <div id="dashboard-view" style="display: none;"></div>
       <div id="chat-history"></div>

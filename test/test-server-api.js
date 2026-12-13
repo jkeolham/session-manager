@@ -69,6 +69,14 @@ async function run() {
     const slashData = JSON.parse(resSlash.body);
     assert(Array.isArray(slashData.commands), 'slashData.commands should be an array');
 
+    // 1f. POST /api/models/apply-all validation (invalid model -> 400)
+    const resApplyInvalid = await request('/api/models/apply-all', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ modelId: '', model: 'invalid' }),
+    });
+    assert.strictEqual(resApplyInvalid.status, 400, 'POST /api/models/apply-all with invalid model should return 400');
+
     // 2. GET /api/transcript with missing query params -> 400
     const resInvalid = await request('/api/transcript');
     assert.strictEqual(resInvalid.status, 400, 'GET /api/transcript without params should return 400');

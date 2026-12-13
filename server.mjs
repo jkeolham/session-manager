@@ -454,10 +454,67 @@ export function createServer(options = {}) {
       if (req.method === 'GET' && pathname === '/api/models') {
         try {
           const result = await daemonBridge.getAvailableModels();
+          const override = readGlobalModelOverride();
+          if (override && Array.isArray(result?.models)) {
+            const hasOverride = result.models.some(m => !m.disabled && (m.id === override.modelId || m.model === override.model));
+            if (hasOverride) {
+              result.models = result.models.map(m => ({
+                ...m,
+                isDefault: (m.id === override.modelId || m.model === override.model)
+              }));
+            }
+          }
           sendJson(res, 200, result);
         } catch (err) {
           sendError(res, 500, err.message);
         }
+        return;
+      }
+
+      // 1.00a POST /api/models/apply-all — apply selected model across all active/existing sessions
+      if (req.method === 'POST' && pathname === '/api/models/apply-all') {
+        let body = '';
+        req.on('data', chunk => {
+          body += chunk;
+          if (body.length > 64 * 1024) req.destroy();
+        });
+        req.on('end', async () => {
+          try {
+            const data = JSON.parse(body || '{}');
+            const modelId = typeof data.modelId === 'string' ? data.modelId.trim() : '';
+            const model = typeof data.model === 'string' ? data.model.trim() : '';
+            const displayName = typeof data.displayName === 'string' ? data.displayName.trim() : modelId;
+            const effort = typeof data.effort === 'string' ? data.effort.trim().toLowerCase() : 'mid';
+
+            if (!modelId || !model || !/^MODEL_[A-Z0-9_]+$/.test(model)) {
+              sendError(res, 400, 'Valid modelId and model enum are required');
+              return;
+            }
+
+            const payload = {
+              modelId,
+              model,
+              displayName: displayName || modelId,
+              effort: ['low', 'mid', 'high', 'xhigh', 'max'].includes(effort) ? effort : 'mid',
+              updatedAt: Date.now()
+            };
+
+            fs.mkdirSync(path.dirname(GLOBAL_MODEL_OVERRIDE_PATH), { recursive: true });
+            const tmpPath = `${GLOBAL_MODEL_OVERRIDE_PATH}.tmp.${process.pid}`;
+            fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2) + '\n', 'utf-8');
+            fs.renameSync(tmpPath, GLOBAL_MODEL_OVERRIDE_PATH);
+
+            let sessionCount = 0;
+            try {
+              const raw = await getCategorizedSessions();
+              sessionCount = Array.isArray(raw?.remoteControl) ? raw.remoteControl.length : 0;
+            } catch (e) {}
+
+            sendJson(res, 200, { ok: true, applied: payload, sessionCount });
+          } catch (err) {
+            sendError(res, 400, err.message);
+          }
+        });
         return;
       }
 
@@ -899,10 +956,33 @@ export function createServer(options = {}) {
         return;
       }
 
+const GLOBAL_MODEL_OVERRIDE_PATH = path.join(__dirname, 'data', 'global_model_override.json');
+
+function readGlobalModelOverride() {
+  try {
+    if (fs.existsSync(GLOBAL_MODEL_OVERRIDE_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(GLOBAL_MODEL_OVERRIDE_PATH, 'utf-8'));
+      if (parsed && typeof parsed === 'object' && parsed.model) {
+        return parsed;
+      }
+    }
+  } catch (e) {}
+  return null;
+}
+
 function getSessionActiveModel(cid) {
   if (!cid || !/^[0-9a-f]{8}-[0-9a-f-]{27}$/.test(cid)) return null;
+  const override = readGlobalModelOverride();
   const dbPath = path.join(os.homedir(), '.gemini/antigravity-cli/conversations', `${cid}.db`);
-  if (!fs.existsSync(dbPath)) return null;
+  if (!fs.existsSync(dbPath)) return override?.model || null;
+  try {
+    if (override && override.updatedAt) {
+      const st = fs.statSync(dbPath);
+      if (st.mtimeMs <= Number(override.updatedAt)) {
+        return override.model;
+      }
+    }
+  } catch (e) {}
   try {
     const { DatabaseSync } = require('node:sqlite');
     const db = new DatabaseSync(dbPath, { readOnly: true });
@@ -924,7 +1004,7 @@ function getSessionActiveModel(cid) {
       db.close();
     }
   } catch (e) {}
-  return null;
+  return override?.model || null;
 }
 
 function mergeTrajectoryErrors(parsed, errors, limit = 100, before = null) {
@@ -1403,7 +1483,12 @@ function mergeTrajectoryErrors(parsed, errors, limit = 100, before = null) {
               sendError(res, 400, 'Missing text');
               return;
             }
-            const result = await daemonBridge.newConversation(text, data.title, data.model || 'gemini-4-hydrogen-medium');
+            const override = readGlobalModelOverride();
+            const result = await daemonBridge.newConversation(
+              text,
+              data.title,
+              data.model || override?.modelId || 'gemini-4-hydrogen-medium'
+            );
             sendJson(res, 200, { ok: true, bridge: 'daemon', result });
           } catch (err) {
             sendError(res, 503, err.message);

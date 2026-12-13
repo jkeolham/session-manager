@@ -225,6 +225,9 @@ function run() {
   assert(js.includes('free-llm-banner') && js.includes('usedFreeLlm'), 'mobile.js should highlight external free LLM work responses');
   assert(css.includes('.message.assistant.free-llm .bubble'), 'mobile.css should style .message.assistant.free-llm .bubble');
   assert(js.includes('syncSessionModel') && js.includes('data.activeModel'), 'mobile.js should sync model picker with session activeModel from server');
+  assert(html.includes('bulk-model-select') && html.includes('btn-apply-all-models'), 'index.html should include home bulk model switch controls');
+  assert(js.includes('initBulkModelApply') && js.includes('/api/models/apply-all'), 'mobile.js should wire home bulk model switch');
+  assert(css.includes('.bulk-model-card'), 'mobile.css should style .bulk-model-card');
 
   // PWA checks
   const manifestPath = path.join(__dirname, '../public/manifest.json');

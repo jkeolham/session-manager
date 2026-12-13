@@ -56,6 +56,19 @@ LS_SERVICE = "exa.language_server_pb.LanguageServerService"
 # Gemini 4 Hydrogen (Medium). N100 system-wide default model policy.
 DEFAULT_MODEL = "MODEL_PLACEHOLDER_M526"
 DEFAULT_MODEL_ID = "gemini-4-hydrogen-medium"
+GLOBAL_MODEL_OVERRIDE_FILE = pathlib.Path(__file__).resolve().parent.parent / "data" / "global_model_override.json"
+
+
+def read_global_model_override():
+    """Read bulk-applied global model override if present."""
+    try:
+        if GLOBAL_MODEL_OVERRIDE_FILE.exists():
+            data = json.loads(GLOBAL_MODEL_OVERRIDE_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("model"):
+                return data
+    except Exception:
+        pass
+    return None
 MODEL_RE = re.compile(rb"MODEL_PLACEHOLDER_M\d+")
 CID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f-]{27}$")
 
@@ -80,9 +93,17 @@ def last_model(cid):
     Without a planner model the daemon accepts the message but fails the turn
     ("plan model not specified"); the dashboard always sends one.
     """
+    override = read_global_model_override()
     db = CONV_DIR / f"{cid}.db"
     if not db.exists():
-        return DEFAULT_MODEL
+        return (override.get("model") if override else None) or DEFAULT_MODEL
+    try:
+        if override and override.get("updatedAt"):
+            db_mtime_ms = db.stat().st_mtime * 1000.0
+            if db_mtime_ms <= float(override["updatedAt"]):
+                return override["model"]
+    except OSError:
+        pass
     try:
         con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)
         for row in con.execute("SELECT * FROM gen_metadata ORDER BY rowid DESC LIMIT 20"):
@@ -93,7 +114,7 @@ def last_model(cid):
                     return found[-1].decode()
     except sqlite3.Error:
         pass
-    return DEFAULT_MODEL
+    return (override.get("model") if override else None) or DEFAULT_MODEL
 
 
 _DEFAULT_MODEL_CACHE = {"ts": 0.0, "model": None}
@@ -102,7 +123,10 @@ SLASH_CMD_RE = re.compile(r"^\s*/([A-Za-z0-9_.:-]+)(.*)$", re.DOTALL)
 
 
 def get_live_default_model():
-    """Fetch an active model enum from GetAvailableModels with a 5-minute cache."""
+    """Fetch an active model enum from global override or GetAvailableModels."""
+    override = read_global_model_override()
+    if override and override.get("model"):
+        return override["model"]
     now = time.time()
     if _DEFAULT_MODEL_CACHE["model"] and now - _DEFAULT_MODEL_CACHE["ts"] < 300:
         return _DEFAULT_MODEL_CACHE["model"]
@@ -426,7 +450,8 @@ def ls_rpc(method, body):
 
 
 def new_conversation(text, title=None, model=None):
-    tier = DEFAULT_MODEL_ID
+    override = read_global_model_override()
+    tier = (override.get("modelId") if override else None) or DEFAULT_MODEL_ID
     if model:
         raw_m = str(model).strip()
         m = raw_m.lower()

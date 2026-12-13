@@ -4,6 +4,7 @@ MODEL_ENUM_RE = re.compile(rb"MODEL_PLACEHOLDER_M\d+|MODEL_OPENAI_[A-Z0-9_]+")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CUSTOM_TITLES_PATH = os.path.join(BASE_DIR, "data", "custom_titles.json")
+GLOBAL_MODEL_OVERRIDE_PATH = os.path.join(BASE_DIR, "data", "global_model_override.json")
 CONV_DIR = os.path.expanduser("~/.gemini/antigravity-cli/conversations")
 DB_PATH = os.path.expanduser("~/.gemini/antigravity-cli/conversation_summaries.db")
 
@@ -46,7 +47,22 @@ def load_custom_titles():
         pass
     return {}
 
-def _extract_active_model(db_path):
+def _load_global_model_override():
+    if not os.path.exists(GLOBAL_MODEL_OVERRIDE_PATH):
+        return None
+    try:
+        with open(GLOBAL_MODEL_OVERRIDE_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            if isinstance(data, dict) and data.get("model"):
+                return data
+    except Exception:
+        pass
+    return None
+
+def _extract_active_model(db_path, mtime=None, override=None):
+    if override and override.get("model") and override.get("updatedAt") and mtime is not None:
+        if (mtime * 1000.0) <= float(override["updatedAt"]):
+            return override["model"]
     try:
         conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=0.5)
         for row in conn.execute("SELECT * FROM gen_metadata ORDER BY rowid DESC LIMIT 20"):
@@ -59,7 +75,7 @@ def _extract_active_model(db_path):
         conn.close()
     except Exception:
         pass
-    return None
+    return override.get("model") if (override and override.get("model")) else None
 
 def get_all_titles():
     titles = {}
@@ -117,6 +133,7 @@ def get_sessions():
         return []
 
     titles, db_loaded = get_all_titles()
+    global_override = _load_global_model_override()
     sessions = []
     now = time.time()
     for fpath in glob.glob(f"{CONV_DIR}/*.db"):
@@ -169,7 +186,7 @@ def get_sessions():
             "status": status,
             "size_kb": size_kb,
             "steps": t_info.get("steps", 0) if t_info else 0,
-            "activeModel": _extract_active_model(fpath)
+            "activeModel": _extract_active_model(fpath, mtime=mtime, override=global_override)
         })
 
     sessions.sort(key=lambda x: x["mtime"], reverse=True)

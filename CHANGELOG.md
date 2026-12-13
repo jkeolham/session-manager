@@ -1,5 +1,13 @@
 # Session Manager Changelog
 
+## [v1.3.77] - 2026-12-13
+### 🤖 홈 화면: 모든 세션 모델 일괄 교체 기능 추가 (`public/index.html`, `public/mobile.js`, `public/mobile.css`, `server.mjs`, `bridge/bridge.py`, `remote-sessions.py`)
+- **홈 화면 일괄 교체 UI (`#empty-state`)**:
+  - `.bulk-model-card` (`#bulk-model-select`, `#btn-apply-all-models`) 추가: 홈 화면에서 원하는 모델을 선택해 `전체 적용`을 누르면 모든 세션의 실행·기본 모델을 한 번에 교체
+- **타임스탬프 기반 무손실 전역 모델 오버라이드 (`data/global_model_override.json`)**:
+  - `POST /api/models/apply-all`: 선택된 모델과 `updatedAt` 타임스탬프를 원자적으로 저장
+  - `bridge.py` (`last_model`, `get_live_default_model`, `new_conversation`), `remote-sessions.py` (`_extract_active_model`), `server.mjs` (`getSessionActiveModel`, `GET /api/models`, `POST /api/new`)에서 데몬 DB 락·손상 없이 일괄 교체 시점(`updatedAt`) 이전의 모든 세션을 새 모델로 즉시 동기화(이후 개별 세션에서 변경 시 해당 세션 변경 우선)
+
 ## [v1.3.76] - 2026-12-13
 ### 🔄 세션별 실제 적용 모델 자동 동기화 (`remote-sessions.py`, `server.mjs`, `public/mobile.js`)
 - **백엔드 세션 실제 모델(`activeModel`) 조회 연동**:
