@@ -3918,6 +3918,41 @@ details.work-process-block[open] .claude-pill-arrow {
   color: #ef4444;
 }
 
+.session-action-item.is-active {
+  color: #34d399;
+  background: rgba(16, 185, 129, 0.12);
+}
+
+.session-free-llm-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: #34d399;
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(16, 185, 129, 0.32);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.user-free-llm-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #34d399;
+  background: rgba(16, 185, 129, 0.15);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+}
+
 /* Global Toast Notification */
 .global-toast {
   position: fixed;

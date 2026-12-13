@@ -587,6 +587,7 @@
           (currentSession.name && currentSession.name === item.name)
         );
         const activeClass = isSelected ? 'active' : '';
+        const freeLlmClass = item.preferFreeLlm ? 'has-free-llm' : '';
         const displayName = item.title || item.name;
         const subName = item.title ? item.name : (item.cid ? `cid: ${item.cid.slice(0, 8)}` : '');
 
@@ -603,13 +604,18 @@
           statusHtml = `<span class="session-status-time">${escapeHtml(timeAgo)}</span>`;
         }
 
+        const freeLlmBadge = item.preferFreeLlm
+          ? `<span class="session-free-llm-badge" title="무료 LLM 우선 사용 지침 활성화됨">🆓 무료</span>`
+          : '';
+
         html += `
-          <div class="session-item ${activeClass}" data-session="${escapeHtml(JSON.stringify(item))}" data-category="${escapeHtml(cat.key)}">
+          <div class="session-item ${activeClass} ${freeLlmClass}" data-session="${escapeHtml(JSON.stringify(item))}" data-category="${escapeHtml(cat.key)}">
             <div class="session-item-info">
               <div class="session-item-name">${escapeHtml(displayName)}</div>
               ${subName ? `<div class="session-item-title">${escapeHtml(subName)}</div>` : ''}
             </div>
             <div class="session-item-right">
+              ${freeLlmBadge}
               ${statusHtml ? `<div class="session-status-indicator">${statusHtml}</div>` : ''}
               <button class="session-more-btn" type="button" aria-label="추가 옵션" title="추가 옵션">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor">
@@ -698,11 +704,22 @@
     // Configure action visibility
     const copyId = sessionData.cid || sessionData.name || '';
     const copyBtn = sessionActionMenu.querySelector('[data-action="copy-id"]');
+    const freeLlmBtn = sessionActionMenu.querySelector('[data-action="toggle-free-llm"]');
     const deleteBtn = sessionActionMenu.querySelector('[data-action="delete"]');
 
     if (copyBtn) {
       copyBtn.style.display = copyId ? 'flex' : 'none';
       copyBtn.setAttribute('data-copy-id', copyId);
+    }
+
+    if (freeLlmBtn) {
+      const isFree = !!sessionData.preferFreeLlm;
+      const labelEl = freeLlmBtn.querySelector('.session-action-label');
+      if (labelEl) {
+        labelEl.textContent = isFree ? '무료 LLM 우선: 켜짐 ✓' : '무료 LLM 우선: 꺼짐';
+      }
+      freeLlmBtn.classList.toggle('is-active', isFree);
+      freeLlmBtn.style.display = (sessionData.cid || sessionData.name) ? 'flex' : 'none';
     }
 
     if (deleteBtn) {
@@ -1022,6 +1039,8 @@
         }
       } else if (action === 'rename') {
         renameSession(session, itemEl);
+      } else if (action === 'toggle-free-llm') {
+        toggleSessionFreeLlm(session, itemEl);
       } else if (action === 'delete') {
         deleteSession(session);
       }
@@ -1045,6 +1064,40 @@
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') closeSessionActionMenu();
     });
+  }
+
+  async function toggleSessionFreeLlm(session, itemEl) {
+    if (!session) return;
+    const nextPref = !session.preferFreeLlm;
+    try {
+      const res = await fetch('/api/sessions/free-llm', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          cid: session.cid || '',
+          session: session.name || '',
+          preferFreeLlm: nextPref
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+      session.preferFreeLlm = !!data.preferFreeLlm;
+      if (currentSession && ((currentSession.cid && currentSession.cid === session.cid) || (currentSession.name && currentSession.name === session.name))) {
+        currentSession.preferFreeLlm = session.preferFreeLlm;
+      }
+      if (itemEl) {
+        itemEl.setAttribute('data-session', JSON.stringify(session));
+      }
+      showToast(session.preferFreeLlm
+        ? '무료 LLM 우선 사용 지침이 설정되었습니다.'
+        : '무료 LLM 우선 사용 지침이 해제되었습니다.');
+      fetchSessions();
+    } catch (err) {
+      console.error('Failed to toggle free LLM preference:', err);
+      showToast(`설정 실패: ${err.message}`);
+    }
   }
 
   // Rename session (Antigravity conversation title or tmux session)
@@ -1957,6 +2010,14 @@
   function extractUserTurnAttachments(rawContent, initialAttachments = []) {
     let cleanText = String(rawContent || '');
     const list = [...(initialAttachments || [])];
+    let hasFreeLlmDirective = false;
+
+    const directiveRegex = /^\[시스템 지침: 이 세션은 무료 LLM 우선 사용이 설정되어 있습니다\.[^\]]*\]\s*/;
+    const dirMatch = cleanText.match(directiveRegex);
+    if (dirMatch) {
+      hasFreeLlmDirective = true;
+      cleanText = cleanText.slice(dirMatch[0].length).trimStart();
+    }
 
     const attachBlockRegex = /(?:\n\s*)?\[(?:첨부 파일|Attached Files)\]\s*([\s\S]*)$/i;
     const match = cleanText.match(attachBlockRegex);
@@ -1982,7 +2043,7 @@
       }
     }
 
-    return { cleanText, attachments: list };
+    return { cleanText, attachments: list, hasFreeLlmDirective };
   }
 
   function createTurnElement(turn) {
@@ -1991,8 +2052,11 @@
     msgEl.__turnData = turn;
 
     if (turn.role === 'user') {
-      const { cleanText, attachments } = extractUserTurnAttachments(turn.content, turn.attachments);
+      const { cleanText, attachments, hasFreeLlmDirective } = extractUserTurnAttachments(turn.content, turn.attachments);
       let userHtml = '';
+      if (hasFreeLlmDirective) {
+        userHtml += `<div class="user-free-llm-pill">🆓 무료 LLM 우선 지침 적용</div>`;
+      }
       if (cleanText) {
         userHtml += `<div class="user-content-text">${escapeHtml(cleanText)}</div>`;
       }

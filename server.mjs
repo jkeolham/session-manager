@@ -19,6 +19,8 @@ const daemonBridge = require('./daemon-bridge.js');
 const execFileAsync = promisify(execFile);
 const TELEMETRY_COLLECTOR_PY = path.join(__dirname, 'telemetry_collector.py');
 const GLOBAL_MODEL_OVERRIDE_PATH = path.join(__dirname, 'data', 'global_model_override.json');
+const SESSION_FREE_LLM_PREFS_PATH = path.join(__dirname, 'data', 'session_free_llm_prefs.json');
+const FREE_LLM_SYSTEM_DIRECTIVE = '[시스템 지침: 이 세션은 무료 LLM 우선 사용이 설정되어 있습니다. 단순 요약·질의응답·초안 생성 등 위임 가능한 작업은 agy 토큰 대신 /home/ttolmany/scripts/reservation-monitor/llm_fallback.py 무료 LLM 풀을 우선 호출하여 처리하세요.]';
 const DASHBOARD_CACHE_TTL_MS = 3000;
 const DASHBOARD_REFRESH_COOLDOWN_MS = 2000;
 const DASHBOARD_ALLOWED_RANGES = new Set(['1h', '6h', '24h']);
@@ -600,6 +602,37 @@ export function createServer(options = {}) {
         return;
       }
 
+      // 1.00a2 POST /api/sessions/free-llm — toggle per-session free LLM priority preference
+      if (req.method === 'POST' && pathname === '/api/sessions/free-llm') {
+        let body = '';
+        req.on('data', chunk => {
+          body += chunk;
+          if (body.length > 64 * 1024) req.destroy();
+        });
+        req.on('end', () => {
+          try {
+            const data = JSON.parse(body || '{}');
+            const key = resolveSessionPrefKey(data.cid, data.session);
+            if (!key) {
+              sendError(res, 400, 'Session identifier (cid or session) is required');
+              return;
+            }
+            const preferFreeLlm = Boolean(data.preferFreeLlm);
+            const prefs = readSessionFreeLlmPrefs();
+            if (preferFreeLlm) {
+              prefs[key] = true;
+            } else {
+              delete prefs[key];
+            }
+            writeSessionFreeLlmPrefs(prefs);
+            sendJson(res, 200, { ok: true, key, preferFreeLlm });
+          } catch (err) {
+            sendError(res, 400, err.message);
+          }
+        });
+        return;
+      }
+
       // 1.00b GET /api/usage — return quota and usage metrics
       if (req.method === 'GET' && pathname === '/api/usage') {
         try {
@@ -1028,12 +1061,18 @@ export function createServer(options = {}) {
           }
         }
 
+        const freeLlmPrefs = readSessionFreeLlmPrefs();
+        const withFreeLlmPref = (item) => ({
+          ...item,
+          preferFreeLlm: isSessionFreeLlmPreferred(item?.cid, item?.name, freeLlmPrefs)
+        });
+
         sendJson(res, 200, {
-          agy: agyList,
-          claude: raw.claude || [],
-          codex: raw.codex || [],
-          other: otherList,
-          others: otherList
+          agy: agyList.map(withFreeLlmPref),
+          claude: (raw.claude || []).map(withFreeLlmPref),
+          codex: (raw.codex || []).map(withFreeLlmPref),
+          other: otherList.map(withFreeLlmPref),
+          others: otherList.map(withFreeLlmPref)
         });
         return;
       }
@@ -1048,6 +1087,53 @@ function readGlobalModelOverride() {
     }
   } catch (e) {}
   return null;
+}
+
+function readSessionFreeLlmPrefs() {
+  try {
+    if (fs.existsSync(SESSION_FREE_LLM_PREFS_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(SESSION_FREE_LLM_PREFS_PATH, 'utf-8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed;
+      }
+    }
+  } catch (e) {}
+  return {};
+}
+
+function writeSessionFreeLlmPrefs(prefs) {
+  fs.mkdirSync(path.dirname(SESSION_FREE_LLM_PREFS_PATH), { recursive: true });
+  const tmpPath = `${SESSION_FREE_LLM_PREFS_PATH}.tmp.${process.pid}`;
+  fs.writeFileSync(tmpPath, JSON.stringify(prefs, null, 2) + '\n', 'utf-8');
+  fs.renameSync(tmpPath, SESSION_FREE_LLM_PREFS_PATH);
+}
+
+function resolveSessionPrefKey(cid, session) {
+  const cleanCid = typeof cid === 'string' ? cid.trim() : '';
+  const cleanSession = typeof session === 'string' ? session.trim() : '';
+  if (cleanCid && cleanCid.length > 10) return cleanCid;
+  const rawId = cleanCid || (cleanSession && (cleanSession.startsWith('rc_') || cleanSession.startsWith('agy_'))
+    ? cleanSession.replace(/^(rc_|agy_)/, '')
+    : '');
+  if (rawId) {
+    const fullCid = rawId.length > 10 ? rawId : findFullCidByPrefix(rawId);
+    if (fullCid) return fullCid;
+  }
+  return cleanSession || cleanCid || null;
+}
+
+function isSessionFreeLlmPreferred(cid, session, prefs = null) {
+  const key = resolveSessionPrefKey(cid, session);
+  if (!key) return false;
+  const map = prefs || readSessionFreeLlmPrefs();
+  return map[key] === true;
+}
+
+function applyFreeLlmDirective(text, preferFreeLlm) {
+  if (!preferFreeLlm || !text) return text;
+  if (text.startsWith('/')) return text;
+  if (text.includes(FREE_LLM_SYSTEM_DIRECTIVE) || text.includes('llm_fallback.py')) return text;
+  return `${FREE_LLM_SYSTEM_DIRECTIVE}\n\n${text}`;
 }
 
 function getSessionActiveModel(cid) {
@@ -1447,6 +1533,8 @@ function mergeTrajectoryErrors(parsed, errors, limit = 100, before = null) {
             // daemon bridge. Typing into a tmux TUI of the same conversation would
             // start a second copy of it that the dashboard never sees.
             const cid = fullCid || data.cid;
+            const preferFreeLlm = isSessionFreeLlmPreferred(cid, resolvedSession);
+            const promptText = applyFreeLlmDirective(text, preferFreeLlm);
             if (cid && /^[0-9a-f]{8}-[0-9a-f-]{27}$/.test(cid)) {
               try {
                 let plannerConfig = data.plannerConfig || null;
@@ -1456,8 +1544,8 @@ function mergeTrajectoryErrors(parsed, errors, limit = 100, before = null) {
                     requestedModel: { model: data.model }
                   };
                 }
-                await daemonBridge.sendPrompt(cid, text, plannerConfig);
-                sendJson(res, 200, { ok: true, bridge: 'daemon', session: resolvedSession, cid, model: data.model });
+                await daemonBridge.sendPrompt(cid, promptText, plannerConfig);
+                sendJson(res, 200, { ok: true, bridge: 'daemon', session: resolvedSession, cid, model: data.model, preferFreeLlm });
               } catch (err) {
                 sendError(res, 503, err.message);
               }
@@ -1466,8 +1554,8 @@ function mergeTrajectoryErrors(parsed, errors, limit = 100, before = null) {
 
             // Claude Code, Codex and plain shells still live in tmux.
 
-            sendTextToTmux(resolvedSession, text, cid);
-            sendJson(res, 200, { ok: true, bridge: 'tmux', session: resolvedSession, cid });
+            sendTextToTmux(resolvedSession, promptText, cid);
+            sendJson(res, 200, { ok: true, bridge: 'tmux', session: resolvedSession, cid, preferFreeLlm });
           } catch (err) {
             sendError(res, 400, err.message);
           }

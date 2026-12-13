@@ -145,6 +145,35 @@ async function run() {
     assert.strictEqual(resJs.status, 200);
     assert(resJs.headers['cache-control'].includes('no-cache'), 'Static files should disable caching');
 
+    // 7. POST /api/sessions/free-llm validation & toggle persistence (cleanup after)
+    const resFreeInvalid = await request('/api/sessions/free-llm', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({})
+    });
+    assert.strictEqual(resFreeInvalid.status, 400, 'POST /api/sessions/free-llm without identifier should return 400');
+
+    const testPrefSession = '__test_free_llm_session__';
+    const resFreeOn = await request('/api/sessions/free-llm', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session: testPrefSession, preferFreeLlm: true })
+    });
+    assert.strictEqual(resFreeOn.status, 200);
+    const freeOnData = JSON.parse(resFreeOn.body);
+    assert.strictEqual(freeOnData.ok, true);
+    assert.strictEqual(freeOnData.preferFreeLlm, true);
+
+    const resFreeOff = await request('/api/sessions/free-llm', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session: testPrefSession, preferFreeLlm: false })
+    });
+    assert.strictEqual(resFreeOff.status, 200);
+    const freeOffData = JSON.parse(resFreeOff.body);
+    assert.strictEqual(freeOffData.ok, true);
+    assert.strictEqual(freeOffData.preferFreeLlm, false);
+
     console.log('✅ test-server-api passed!');
   } finally {
     server.close();

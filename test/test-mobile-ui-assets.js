@@ -230,6 +230,9 @@ function run() {
   assert(js.includes('initBulkModelApply') && js.includes('/api/models/apply-all'), 'mobile.js should wire home bulk model switch');
   assert(css.includes('.bulk-model-card'), 'mobile.css should style .bulk-model-card');
   assert(js.includes('ensureLiveThinkingIndicator'), 'mobile.js should resume thinking indicator and auto-scroll after answering AskQuestion');
+  assert(html.includes('data-action="toggle-free-llm"'), 'index.html should include per-session free LLM toggle action');
+  assert(js.includes('toggleSessionFreeLlm') && js.includes('/api/sessions/free-llm') && js.includes('session-free-llm-badge'), 'mobile.js should wire per-session free LLM toggle and badge');
+  assert(css.includes('.session-free-llm-badge') && css.includes('.user-free-llm-pill'), 'mobile.css should style free LLM session badge and user directive pill');
 
   // PWA checks
   const manifestPath = path.join(__dirname, '../public/manifest.json');

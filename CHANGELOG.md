@@ -1,5 +1,11 @@
 # Session Manager Changelog
 
+## [v1.3.80] - 2026-12-13
+### ✨ 세션 리스트별 무료 LLM 우선 사용 지침 설정 기능 추가 (`server.mjs`, `public/index.html`, `public/mobile.js`, `public/mobile.css`)
+- 세션 리스트 케밥 메뉴(`⋮`)에 **무료 LLM 우선: 켜짐/꺼짐** 토글(`POST /api/sessions/free-llm`)을 추가하고 `data/session_free_llm_prefs.json`에 영구 저장하도록 구현
+- 설정이 켜진 세션은 세션 리스트 우측에 `🆓 무료` 배지를 표시하고, `POST /api/send`로 일반 프롬프트 전송 시 `llm_fallback.py` 무료 LLM 풀 우선 사용 시스템 지침을 자동 주입
+- 사용자 말풍선 렌더링 시 해당 시스템 지침 프리픽스를 깔끔하게 분리해 `🆓 무료 LLM 우선 지침 적용` 태그로 표시
+
 ## [v1.3.79] - 2026-12-13
 ### 🐛 질문지(`AskQuestion`) 제출 후 진행 상태·자동 스크롤 미추적 버그 수정 (`public/mobile.js`)
 - `markQuestionCardAnswered()` 호출 시 `currentSession.isRunning = true`, `ensureLiveThinkingIndicator()`(`● Thinking...`), `isAutoScroll = true`, `scrollToBottom(true)`, `updateUserProcessingState()` 및 1.2초 후 `syncActiveSession(false)`를 실행해 질문 선택 직후부터 후속 대화·도구 실행 출력이 실시간으로 자동 스크롤되며 표시되도록 수정
