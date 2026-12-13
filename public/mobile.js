@@ -1601,6 +1601,21 @@
     });
   }
 
+  function ensureLiveThinkingIndicator() {
+    if (!chatHistory || chatHistory.querySelector('.typing-msg')) return;
+    const typingEl = document.createElement('div');
+    typingEl.className = 'message assistant typing-msg';
+    typingEl.innerHTML = `
+      <div class="bubble">
+        <div class="claude-live-pill live-thinking-chip live-thinking-card">
+          <span class="claude-live-spinner thinking-spinner-mini"></span>
+          <span class="claude-live-text thinking-chip-text">● Thinking...</span>
+        </div>
+      </div>
+    `;
+    chatHistory.appendChild(typingEl);
+  }
+
   function markQuestionCardAnswered(card, answerText) {
     if (!card) return;
     card.classList.remove('pending');
@@ -1621,6 +1636,19 @@
         </div>
       `;
     }
+
+    // 질문 제출/건너뛰기 직후 에이전트 재개 상태 표시 및 자동 스크롤 추적 활성화
+    if (currentSession) {
+      currentSession.isRunning = true;
+      currentSession.status = 'CASCADE_RUN_STATUS_RUNNING';
+    }
+    ensureLiveThinkingIndicator();
+    isAutoScroll = true;
+    scrollToBottom(true);
+    updateUserProcessingState();
+    setTimeout(() => {
+      if (currentSession) syncActiveSession(false);
+    }, 1200);
   }
 
   function formatFreeLlmProviderLabel(provider) {

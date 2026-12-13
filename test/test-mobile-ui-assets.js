@@ -229,6 +229,7 @@ function run() {
   assert(html.includes('bulk-model-select') && html.includes('btn-apply-all-models'), 'index.html should include home bulk model switch controls');
   assert(js.includes('initBulkModelApply') && js.includes('/api/models/apply-all'), 'mobile.js should wire home bulk model switch');
   assert(css.includes('.bulk-model-card'), 'mobile.css should style .bulk-model-card');
+  assert(js.includes('ensureLiveThinkingIndicator'), 'mobile.js should resume thinking indicator and auto-scroll after answering AskQuestion');
 
   // PWA checks
   const manifestPath = path.join(__dirname, '../public/manifest.json');

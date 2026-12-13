@@ -1,5 +1,9 @@
 # Session Manager Changelog
 
+## [v1.3.79] - 2026-12-13
+### 🐛 질문지(`AskQuestion`) 제출 후 진행 상태·자동 스크롤 미추적 버그 수정 (`public/mobile.js`)
+- `markQuestionCardAnswered()` 호출 시 `currentSession.isRunning = true`, `ensureLiveThinkingIndicator()`(`● Thinking...`), `isAutoScroll = true`, `scrollToBottom(true)`, `updateUserProcessingState()` 및 1.2초 후 `syncActiveSession(false)`를 실행해 질문 선택 직후부터 후속 대화·도구 실행 출력이 실시간으로 자동 스크롤되며 표시되도록 수정
+
 ## [v1.3.78] - 2026-12-13
 ### 🐛 `POST /api/models/apply-all` TDZ 초기화 오류 긴급 핫픽스 (`server.mjs`)
 - `GLOBAL_MODEL_OVERRIDE_PATH` 상수 선언을 `server.mjs` 최상단으로 이동해 `/api/models/apply-all` 호출 시 발생하던 `Cannot access 'GLOBAL_MODEL_OVERRIDE_PATH' before initialization` 오류 해결
