@@ -20,7 +20,7 @@ const execFileAsync = promisify(execFile);
 const TELEMETRY_COLLECTOR_PY = path.join(__dirname, 'telemetry_collector.py');
 const GLOBAL_MODEL_OVERRIDE_PATH = path.join(__dirname, 'data', 'global_model_override.json');
 const SESSION_FREE_LLM_PREFS_PATH = path.join(__dirname, 'data', 'session_free_llm_prefs.json');
-const FREE_LLM_SYSTEM_DIRECTIVE = '[시스템 지침: 이 세션은 무료 LLM 우선 사용이 설정되어 있습니다. 단순 요약·질의응답·초안 생성 등 위임 가능한 작업은 agy 토큰 대신 /home/ttolmany/scripts/reservation-monitor/llm_fallback.py 무료 LLM 풀을 우선 호출하여 처리하세요.]';
+const FREE_LLM_SYSTEM_DIRECTIVE = '[시스템 지침: 이 세션은 무료 LLM 우선 사용이 설정되어 있습니다. 단순 요약·질의응답·초안 생성은 agy 토큰 대신 /home/ttolmany/scripts/reservation-monitor/llm_fallback.py를, 비민감 파일·로그 읽기·상태 조회 같은 툴 작업은 gemini-cli(/home/ttolmany/.npm-global/bin/gemini, --approval-mode plan, HOME=/tmp/gemini-cli-home, free_keys.env GEMINI_API_KEY)와 2순위 폴백 opencode-ai(/home/ttolmany/.npm-global/bin/opencode, --pure --format json, HOME=/tmp/opencode-cli-home, OPENROUTER_API_KEY)를 우선 호출하여 처리하세요.]';
 const DASHBOARD_CACHE_TTL_MS = 3000;
 const DASHBOARD_REFRESH_COOLDOWN_MS = 2000;
 const DASHBOARD_ALLOWED_RANGES = new Set(['1h', '6h', '24h']);
