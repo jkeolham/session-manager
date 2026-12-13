@@ -1,5 +1,15 @@
 # Session Manager Changelog
 
+## [v1.3.73] - 2026-12-13
+### 📊 N100 통합 관제 대시보드 (`Unified Telemetry Dashboard`) 추가
+- **증분 텔레메트리 수집기 & 24시간 SQLite 링버퍼 (`telemetry_collector.py`)**:
+  - `agy`(메인·가족), `Claude Code`, `Codex` 세션별 누적 토큰·최근 컨텍스트 크기·프로세스 RSS/디스크 용량 증분 수집
+  - N100 CPU·온도·Load·RAM/Swap·디스크/마운트·`systemd --user` 서비스·Top 프로세스 및 MCP·외부 AI·`IMC` 채널 현황 수집
+  - 무료 LLM 풀(`Google Gemini`, `Groq`, `OpenRouter :free`, `NVIDIA NIM`) 비과금 프로브(60초 TTL)·`usage.jsonl` 계측 및 카카오 자비스 일일 쿼터(`casual_quota.json`) 통합 표시
+- **대시보드 API & 프론트엔드 (`server.mjs`, `public/dashboard.js`, `public/dashboard.css`, `public/index.html`, `public/mobile.js`, `public/sw.js`)**:
+  - `GET /api/dashboard` (3초 TTL 캐시), `POST /api/dashboard/refresh` (2초 쿨다운), 60초 백그라운드 스냅샷 타이머 추가
+  - 홈 화면(`#empty-state`)에 `📊 통합 관제 대시보드` 진입 버튼 추가, 인라인 SVG 24시간 추이 차트 및 4초 자동 폴링 UI 구현
+
 ## [v1.3.72] - 2026-12-13
 ### ⚡ 기준 agy 버전: v1.5.30 (v1.5.29 ~ v1.5.30 Web UI & 쿼터·첨부파일 개선사항 동기화)
 - **클라이언트 첨부파일 크기 상한 `8 MiB` 일치화 (`public/mobile.js`)**:
