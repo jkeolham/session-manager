@@ -3396,6 +3396,7 @@
 
   let lastScrollTop = 0;
   chatContainer.addEventListener('scroll', () => {
+    if (window.SessionManagerDashboard?.isOpen()) return;
     const currentScrollTop = chatContainer.scrollTop;
     const scrollDelta = lastScrollTop - currentScrollTop;
     const isScrollingUp = scrollDelta > 6;
@@ -4271,6 +4272,10 @@
   }
 
   chatContainer.addEventListener('touchstart', (e) => {
+    if (window.SessionManagerDashboard?.isOpen()) {
+      isTouching = false;
+      return;
+    }
     if (e.touches.length === 1) {
       touchStartY = e.touches[0].clientY;
       touchStartX = e.touches[0].clientX;
@@ -6129,6 +6134,7 @@
   const currentSessionTitleEl = document.getElementById('current-session-title');
   if (currentSessionTitleEl) {
     currentSessionTitleEl.addEventListener('click', () => {
+      if (window.SessionManagerDashboard?.isOpen()) return;
       if (currentSession) {
         renameSession(currentSession, null);
       } else {

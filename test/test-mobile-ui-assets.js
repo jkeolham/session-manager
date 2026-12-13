@@ -73,6 +73,7 @@ function run() {
   assert(dashJs.includes('SessionManagerDashboard'), 'dashboard.js should expose SessionManagerDashboard');
   assert(dashJs.includes('/api/dashboard'), 'dashboard.js should query /api/dashboard');
   assert(dashJs.includes('freeLlm'), 'dashboard.js should render freeLlm section');
+  assert(dashJs.includes('dash-sessions-tbody-slot'), 'dashboard.js should patch session tbody without destroying search input IME');
 
   const css = fs.readFileSync(cssPath, 'utf8');
   assert(css.includes('--safe-area-inset') || css.includes('env(safe-area-inset'), 'mobile.css should handle safe area');
@@ -130,6 +131,7 @@ function run() {
   assert(css.includes('scroll-bottom-badge'), 'mobile.css should style scroll-bottom-badge');
 
   const js = fs.readFileSync(jsPath, 'utf8');
+  assert(js.includes('SessionManagerDashboard.isOpen()') || js.includes('SessionManagerDashboard?.isOpen()'), 'mobile.js must guard scroll/touch/title handlers when dashboard is open');
   assert(js.includes('renderQuestionCardHtml'), 'mobile.js should include renderQuestionCardHtml');
   assert(js.includes('syncQuestionOptionStates'), 'mobile.js should include syncQuestionOptionStates');
   assert(js.includes('initChangelogModal'), 'mobile.js should include initChangelogModal');

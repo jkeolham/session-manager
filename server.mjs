@@ -487,8 +487,19 @@ export function createServer(options = {}) {
       // 1.00b3 POST /api/dashboard/refresh — force probe & snapshot refresh (2s cooldown)
       if (req.method === 'POST' && pathname === '/api/dashboard/refresh') {
         let bodyText = '';
-        req.on('data', (chunk) => { bodyText += chunk; });
+        let tooLarge = false;
+        req.on('data', (chunk) => {
+          bodyText += chunk;
+          if (bodyText.length > 16384) {
+            tooLarge = true;
+            req.destroy();
+          }
+        });
         req.on('end', async () => {
+          if (tooLarge) {
+            sendError(res, 413, 'Payload Too Large');
+            return;
+          }
           try {
             const now = Date.now();
             if ((now - lastManualRefreshAt) < DASHBOARD_REFRESH_COOLDOWN_MS) {

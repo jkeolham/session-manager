@@ -11,6 +11,7 @@
   let sessionSearch = '';
   let lastPayload = null;
   let isFetching = false;
+  let shellMounted = false;
   let onNavigateHome = null;
   let onSelectSessionId = null;
 
@@ -112,12 +113,12 @@
       <text x="${w - padR}" y="${h - 4}" fill="#9aa0a6" font-size="9.5" text-anchor="end">${escapeHtml(formatShortTime(maxTs))}</text>
     `;
 
-    return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">${gridLines}${paths}${xLabels}</svg>`;
+    return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="xMidYMid meet">${gridLines}${paths}${xLabels}</svg>`;
   }
 
-  function renderFreeLlmSection(freeLlm, quotas) {
+  function renderFreeLlmHtml(freeLlm, quotas) {
     const providers = (freeLlm && freeLlm.providers) || [];
-    const casual = (freeLlm && freeLlm.casualQuota) || { used: 0, limit: 10, remaining: 10 };
+    const casual = (freeLlm && freeLlm.casualQuota) || { used: 0, limit: 10, remaining: 10, date: '-' };
     const enabled = !!(freeLlm && freeLlm.enabled);
 
     const statusBadge = (st) => {
@@ -175,13 +176,18 @@
     const paidQuotaHtml = (Array.isArray(quotas) && quotas.length > 0)
       ? quotas.map((g) => {
           const buckets = g.buckets || (g.quotaInfo ? [g.quotaInfo] : []);
+          const bucketLine = buckets.map((b) => {
+            if (typeof b.remainingFraction === 'number') {
+              const label = b.window === 'five_hour' ? '5h' : (b.window === 'weekly' ? '주간' : (b.displayName || ''));
+              return `${label ? label + ' ' : ''}${Math.round(b.remainingFraction * 100)}%`;
+            }
+            if (b.remainingAmount != null) return `${b.remainingAmount}건`;
+            return '정보 없음';
+          }).join(' · ') || '정보 없음';
           const first = buckets[0] || {};
           const frac = typeof first.remainingFraction === 'number' ? Math.round(first.remainingFraction * 100) : null;
           const label = g.label || g.displayName || g.modelId || 'Model';
           const pct = frac != null ? frac : 0;
-          const valLabel = frac != null
-            ? `${frac}%`
-            : (first.remainingAmount != null ? `${first.remainingAmount}건` : '정보 없음');
           return `
             <div class="dash-pill-item">
               <div class="dash-pill-main">
@@ -190,7 +196,7 @@
                   <div class="dash-progress-fill dash-fill-${pctClass(pct, true)}" style="width:${pct}%"></div>
                 </div>
               </div>
-              <strong>${escapeHtml(valLabel)}</strong>
+              <strong style="font-size:11px;">${escapeHtml(bucketLine)}</strong>
             </div>
           `;
         }).join('')
@@ -223,7 +229,7 @@
     `;
   }
 
-  function renderSessionsPanel(sessions) {
+  function getFilteredSessions(sessions) {
     let list = Array.isArray(sessions) ? sessions.slice() : [];
     if (sessionFilter !== 'all') {
       list = list.filter((s) => s.source === sessionFilter);
@@ -243,18 +249,17 @@
     } else if (sessionSort === 'memory') {
       list.sort((a, b) => ((b.rssMb || 0) + (b.diskMb || 0)) - ((a.rssMb || 0) + (a.diskMb || 0)));
     }
+    return list;
+  }
 
-    const filterBtns = [
-      ['all', '전체'],
-      ['agy', 'agy'],
-      ['family', '가족'],
-      ['claude', 'Claude'],
-      ['codex', 'Codex'],
-    ].map(([k, label]) =>
-      `<button type="button" class="dash-seg-btn ${sessionFilter === k ? 'active' : ''}" data-sess-filter="${k}">${label}</button>`
-    ).join('');
+  function updateSessionsTableOnly(sessions) {
+    const tbody = document.getElementById('dash-sessions-tbody-slot');
+    const countBadge = document.getElementById('dash-sessions-count-badge');
+    if (!tbody) return;
+    const list = getFilteredSessions(sessions);
+    if (countBadge) countBadge.textContent = `${list.length}개`;
 
-    const rowsHtml = list.slice(0, 40).map((s) => {
+    tbody.innerHTML = list.slice(0, 40).map((s) => {
       const totalTok = (s.inputTokens || 0) + (s.cacheReadTokens || 0) + (s.outputTokens || 0);
       const ctxLimit = Math.max(1, s.contextLimit || 200000);
       const ctxPct = Math.min(100, Math.round(((s.contextTokens || 0) / ctxLimit) * 100));
@@ -285,21 +290,57 @@
           </td>
         </tr>
       `;
-    }).join('');
+    }).join('') || '<tr><td colspan="7" style="text-align:center;color:var(--text-secondary);padding:18px;">일치하는 세션이 없습니다.</td></tr>';
+  }
 
-    return `
+  function ensureShellMounted(view) {
+    if (shellMounted && view.querySelector('#dash-sessions-tbody-slot')) return;
+
+    const rangeBtns = ['1h', '6h', '24h'].map((r) =>
+      `<button type="button" class="dash-seg-btn ${currentRange === r ? 'active' : ''}" data-range="${r}">${r}</button>`
+    ).join('');
+
+    const filterBtns = [
+      ['all', '전체'],
+      ['agy', 'agy'],
+      ['family', '가족'],
+      ['claude', 'Claude'],
+      ['codex', 'Codex'],
+    ].map(([k, label]) =>
+      `<button type="button" class="dash-seg-btn ${sessionFilter === k ? 'active' : ''}" data-sess-filter="${k}">${label}</button>`
+    ).join('');
+
+    view.innerHTML = `
+      <div class="dash-topbar">
+        <div class="dash-topbar-left">
+          <button id="btn-dash-back" type="button" class="dash-btn">← 홈으로</button>
+          <span class="dash-title">📊 N100 통합 관제 대시보드</span>
+        </div>
+        <div class="dash-topbar-right">
+          <div class="dash-segmented" id="dash-range-group">${rangeBtns}</div>
+          <button id="btn-dash-autopoll" type="button" class="dash-btn ${autoRefreshEnabled ? 'active' : ''}">자동갱신(4s): ${autoRefreshEnabled ? 'ON' : 'OFF'}</button>
+          <button id="btn-dash-refresh" type="button" class="dash-btn">⟳ 새로고침</button>
+          <span id="dash-updated-meta" class="dash-updated-meta">갱신: -</span>
+        </div>
+      </div>
+
+      <div id="dash-errors-slot"></div>
+      <div id="dash-kpi-slot" class="dash-kpi-grid"></div>
+      <div id="dash-charts-slot" class="dash-grid-2"></div>
+      <div id="dash-freellm-slot"></div>
+
       <div class="dash-card">
         <div class="dash-card-header">
-          <div class="dash-card-title">🧠 전체 세션 토큰 · 컨텍스트 · 메모리 점유 <span class="dash-badge dash-badge-muted">${list.length}개</span></div>
-          <div class="dash-toolbar">
-            <div class="dash-segmented">${filterBtns}</div>
+          <div class="dash-card-title">🧠 전체 세션 토큰 · 컨텍스트 · 메모리 점유 <span id="dash-sessions-count-badge" class="dash-badge dash-badge-muted">0개</span></div>
+          <div class="dash-toolbar" id="dash-sessions-toolbar">
+            <div class="dash-segmented" id="dash-sess-filter-group">${filterBtns}</div>
             <select id="dash-session-sort" class="dash-select" aria-label="세션 정렬">
-              <option value="recent" ${sessionSort === 'recent' ? 'selected' : ''}>최근 활동순</option>
-              <option value="tokens" ${sessionSort === 'tokens' ? 'selected' : ''}>누적 토큰순</option>
-              <option value="context" ${sessionSort === 'context' ? 'selected' : ''}>컨텍스트순</option>
-              <option value="memory" ${sessionSort === 'memory' ? 'selected' : ''}>메모리/용량순</option>
+              <option value="recent">최근 활동순</option>
+              <option value="tokens">누적 토큰순</option>
+              <option value="context">컨텍스트순</option>
+              <option value="memory">메모리/용량순</option>
             </select>
-            <input id="dash-session-search" class="dash-input" type="text" placeholder="세션/모델 검색..." value="${escapeHtml(sessionSearch)}">
+            <input id="dash-session-search" class="dash-input" type="text" placeholder="세션/모델 검색..." autocomplete="off">
           </div>
         </div>
         <div class="dash-table-wrap">
@@ -309,139 +350,108 @@
                 <th>상태</th><th>소스</th><th>세션</th><th>모델</th><th>누적 토큰</th><th>컨텍스트</th><th>RSS / 파일</th>
               </tr>
             </thead>
-            <tbody>${rowsHtml || '<tr><td colspan="7" style="text-align:center;color:var(--text-secondary);padding:18px;">일치하는 세션이 없습니다.</td></tr>'}</tbody>
+            <tbody id="dash-sessions-tbody-slot"></tbody>
           </table>
         </div>
       </div>
+
+      <div id="dash-infra-slot" class="dash-grid-2"></div>
     `;
+
+    shellMounted = true;
+
+    view.querySelector('#btn-dash-back')?.addEventListener('click', () => {
+      closeDashboard();
+      if (typeof onNavigateHome === 'function') onNavigateHome();
+    });
+
+    view.querySelector('#btn-dash-autopoll')?.addEventListener('click', (e) => {
+      autoRefreshEnabled = !autoRefreshEnabled;
+      e.currentTarget.classList.toggle('active', autoRefreshEnabled);
+      e.currentTarget.textContent = `자동갱신(4s): ${autoRefreshEnabled ? 'ON' : 'OFF'}`;
+      restartPollTimer();
+    });
+
+    view.querySelector('#btn-dash-refresh')?.addEventListener('click', () => forceRefresh());
+
+    view.querySelectorAll('#dash-range-group [data-range]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        currentRange = btn.getAttribute('data-range') || '24h';
+        view.querySelectorAll('#dash-range-group [data-range]').forEach((b) =>
+          b.classList.toggle('active', b.getAttribute('data-range') === currentRange)
+        );
+        fetchDashboard();
+      });
+    });
+
+    view.querySelectorAll('#dash-sess-filter-group [data-sess-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        sessionFilter = btn.getAttribute('data-sess-filter') || 'all';
+        view.querySelectorAll('#dash-sess-filter-group [data-sess-filter]').forEach((b) =>
+          b.classList.toggle('active', b.getAttribute('data-sess-filter') === sessionFilter)
+        );
+        if (lastPayload) updateSessionsTableOnly(lastPayload.sessions);
+      });
+    });
+
+    const sortEl = view.querySelector('#dash-session-sort');
+    if (sortEl) {
+      sortEl.value = sessionSort;
+      sortEl.addEventListener('change', (e) => {
+        sessionSort = e.target.value;
+        if (lastPayload) updateSessionsTableOnly(lastPayload.sessions);
+      });
+    }
+
+    const searchEl = view.querySelector('#dash-session-search');
+    if (searchEl) {
+      searchEl.value = sessionSearch;
+      searchEl.addEventListener('input', (e) => {
+        sessionSearch = e.target.value;
+        if (lastPayload) updateSessionsTableOnly(lastPayload.sessions);
+      });
+    }
+
+    const tbody = view.querySelector('#dash-sessions-tbody-slot');
+    if (tbody) {
+      tbody.addEventListener('click', (e) => {
+        const row = e.target.closest('.dash-session-row[data-clickable="1"]');
+        if (!row) return;
+        const cid = row.getAttribute('data-cid');
+        if (cid && typeof onSelectSessionId === 'function') {
+          closeDashboard();
+          onSelectSessionId(cid);
+        }
+      });
+    }
   }
 
-  function renderDashboardHtml(data) {
+  function render(data) {
+    const view = document.getElementById('dashboard-view');
+    if (!view) return;
+    lastPayload = data;
+    ensureShellMounted(view);
+
     const k = data.kpis || {};
     const sys = data.system || {};
     const integ = data.integrations || {};
     const hist = data.history || {};
-
     const memPct = k.memTotalMb ? Math.round((k.memUsedMb / k.memTotalMb) * 100) : 0;
     const totalAllTokens = (k.totalInputTokens || 0) + (k.totalCacheReadTokens || 0) + (k.totalOutputTokens || 0);
 
-    const errorsBanner = (Array.isArray(data.errors) && data.errors.length > 0)
-      ? `<div class="dash-error-banner">⚠️ 일부 수집 항목 주의: ${data.errors.map((e) => `${escapeHtml(e.section)}(${escapeHtml(e.message)})`).join(' · ')}</div>`
-      : '';
+    const metaEl = document.getElementById('dash-updated-meta');
+    if (metaEl) metaEl.textContent = `갱신: ${formatTimeKst(data.generatedAt)}`;
 
-    const sysPts = (hist.system || []).map((r) => ({ ts: r.ts, val: Number(r.cpu_pct || 0) }));
-    const memPts = (hist.system || []).map((r) => ({
-      ts: r.ts,
-      val: r.mem_total_mb ? (Number(r.mem_used_mb || 0) / Number(r.mem_total_mb)) * 100 : 0,
-    }));
-    const tokPts = (hist.tokens || []).map((r) => ({
-      ts: r.ts,
-      val: Number(r.total_input || 0) + Number(r.total_output || 0),
-    }));
-    const freeCallPts = (hist.freeLlm || []).map((r) => ({
-      ts: r.ts,
-      val: Number(r.total_calls_today || 0),
-    }));
+    const errSlot = document.getElementById('dash-errors-slot');
+    if (errSlot) {
+      errSlot.innerHTML = (Array.isArray(data.errors) && data.errors.length > 0)
+        ? `<div class="dash-error-banner">⚠️ 일부 수집 항목 주의: ${data.errors.map((e) => `${escapeHtml(e.section)}(${escapeHtml(e.message)})`).join(' · ')}</div>`
+        : '';
+    }
 
-    const sysSvg = renderLineChartSvg([
-      { name: 'CPU%', color: '#a8c7fa', points: sysPts, fixedMax: 100, formatVal: (v) => `${Math.round(v)}%` },
-      { name: 'RAM%', color: '#81c995', points: memPts, fixedMax: 100 },
-    ], '시스템 시계열 수집 대기 중 (60초 주기)');
-
-    const tokSvg = renderLineChartSvg([
-      { name: 'Session In+Out', color: '#fdd663', points: tokPts, formatVal: (v) => formatTokens(v) },
-    ], '토큰 시계열 수집 대기 중 (60초 주기)');
-
-    const disksHtml = (sys.disks || []).map((d) => `
-      <div class="dash-pill-item">
-        <div class="dash-pill-main">
-          <div class="dash-pill-name">${escapeHtml(d.mount)}</div>
-          <div class="dash-pill-sub">${d.healthy ? `${d.usedGb} / ${d.totalGb} GB (${d.usedPct}%)` : '응답 없음'}</div>
-        </div>
-        <span class="dash-badge ${d.healthy ? (d.usedPct > 85 ? 'dash-badge-warn' : 'dash-badge-ok') : 'dash-badge-err'}">${d.healthy ? `${d.usedPct}%` : '오류'}</span>
-      </div>
-    `).join('');
-
-    const servicesHtml = (sys.services || []).map((s) => `
-      <div class="dash-pill-item">
-        <div class="dash-pill-main">
-          <div class="dash-pill-name">${escapeHtml(s.name)}</div>
-          <div class="dash-pill-sub">${escapeHtml(s.active)} (${escapeHtml(s.sub)})</div>
-        </div>
-        <span class="dash-badge ${s.healthy ? 'dash-badge-ok' : 'dash-badge-err'}">${s.healthy ? 'Running' : 'Down'}</span>
-      </div>
-    `).join('');
-
-    const procsHtml = (sys.topProcesses || []).slice(0, 6).map((p) => `
-      <tr>
-        <td>${p.pid}</td>
-        <td><strong>${escapeHtml(p.comm)}</strong></td>
-        <td>${p.rssMb} MB</td>
-        <td>${p.cpuPct}%</td>
-      </tr>
-    `).join('');
-
-    const mcpsHtml = (integ.mcps || []).map((m) => `
-      <div class="dash-pill-item">
-        <div class="dash-pill-main">
-          <div class="dash-pill-name">${escapeHtml(m.name)}</div>
-          <div class="dash-pill-sub">${escapeHtml(m.detail)}</div>
-        </div>
-        <span class="dash-badge ${m.healthy ? 'dash-badge-ok' : 'dash-badge-err'}">${m.healthy ? '연결됨' : '미응답'}</span>
-      </div>
-    `).join('');
-
-    const extAiHtml = (integ.externalAi || []).map((a) => `
-      <div class="dash-pill-item">
-        <div class="dash-pill-main">
-          <div class="dash-pill-name">${escapeHtml(a.name)}</div>
-          <div class="dash-pill-sub">${escapeHtml(a.endpoint)}</div>
-        </div>
-        <span class="dash-badge ${a.healthy ? 'dash-badge-ok' : 'dash-badge-err'}">${a.healthy ? '활성' : '중지'}</span>
-      </div>
-    `).join('');
-
-    const imcHtml = (integ.imcChannels || []).map((c) => `
-      <div class="dash-pill-item">
-        <div class="dash-pill-main">
-          <div class="dash-pill-name">IMC: ${escapeHtml(c.sender)}</div>
-          <div class="dash-pill-sub">최근: ${escapeHtml(formatTimeKst(c.lastActivityAt))}</div>
-        </div>
-        <span class="dash-badge dash-badge-info">24h ${c.count24h}건</span>
-      </div>
-    `).join('');
-
-    const infraHtml = (integ.infra || []).map((i) => `
-      <div class="dash-pill-item">
-        <div class="dash-pill-main">
-          <div class="dash-pill-name">${escapeHtml(i.name)}</div>
-          <div class="dash-pill-sub">${escapeHtml(i.detail)}</div>
-        </div>
-        <span class="dash-badge ${i.healthy ? 'dash-badge-ok' : 'dash-badge-err'}">${i.healthy ? '정상' : '확인필요'}</span>
-      </div>
-    `).join('');
-
-    const rangeBtns = ['1h', '6h', '24h'].map((r) =>
-      `<button type="button" class="dash-seg-btn ${currentRange === r ? 'active' : ''}" data-range="${r}">${r}</button>`
-    ).join('');
-
-    return `
-      <div class="dash-topbar">
-        <div class="dash-topbar-left">
-          <button id="btn-dash-back" type="button" class="dash-btn">← 홈으로</button>
-          <span class="dash-title">📊 N100 통합 관제 대시보드</span>
-        </div>
-        <div class="dash-topbar-right">
-          <div class="dash-segmented">${rangeBtns}</div>
-          <button id="btn-dash-autopoll" type="button" class="dash-btn ${autoRefreshEnabled ? 'active' : ''}">자동갱신(4s): ${autoRefreshEnabled ? 'ON' : 'OFF'}</button>
-          <button id="btn-dash-refresh" type="button" class="dash-btn">⟳ 새로고침</button>
-          <span class="dash-updated-meta">갱신: ${escapeHtml(formatTimeKst(data.generatedAt))}</span>
-        </div>
-      </div>
-
-      ${errorsBanner}
-
-      <div class="dash-kpi-grid">
+    const kpiSlot = document.getElementById('dash-kpi-slot');
+    if (kpiSlot) {
+      kpiSlot.innerHTML = `
         <div class="dash-kpi-card">
           <div class="dash-kpi-label"><span>활성 / 전체 세션</span><span>🤖</span></div>
           <div class="dash-kpi-value">${k.activeSessions || 0} / ${k.totalSessions || 0}</div>
@@ -467,9 +477,29 @@
           <div class="dash-kpi-value">${k.freeLlmReadyCount || 0} / ${k.freeLlmTotalCount || 4} Ready</div>
           <div class="dash-kpi-sub">금일 ${k.freeLlmCallsToday || 0}회 · 서비스 ${k.servicesHealthy || 0}/${k.servicesTotal || 0}</div>
         </div>
-      </div>
+      `;
+    }
 
-      <div class="dash-grid-2">
+    const chartsSlot = document.getElementById('dash-charts-slot');
+    if (chartsSlot) {
+      const sysPts = (hist.system || []).map((r) => ({ ts: r.ts, val: Number(r.cpu_pct || 0) }));
+      const memPts = (hist.system || []).map((r) => ({
+        ts: r.ts,
+        val: r.mem_total_mb ? (Number(r.mem_used_mb || 0) / Number(r.mem_total_mb)) * 100 : 0,
+      }));
+      const tokPts = (hist.tokens || []).map((r) => ({
+        ts: r.ts,
+        val: Number(r.total_input || 0) + Number(r.total_output || 0),
+      }));
+      const sysSvg = renderLineChartSvg([
+        { name: 'CPU%', color: '#a8c7fa', points: sysPts, fixedMax: 100, formatVal: (v) => `${Math.round(v)}%` },
+        { name: 'RAM%', color: '#81c995', points: memPts, fixedMax: 100 },
+      ], '시스템 시계열 수집 대기 중 (60초 주기)');
+      const tokSvg = renderLineChartSvg([
+        { name: 'Session In+Out', color: '#fdd663', points: tokPts, formatVal: (v) => formatTokens(v) },
+      ], '토큰 시계열 수집 대기 중 (60초 주기)');
+
+      chartsSlot.innerHTML = `
         <div class="dash-card">
           <div class="dash-card-header">
             <div class="dash-card-title">📈 N100 시스템 추이 (${escapeHtml(currentRange)})</div>
@@ -482,21 +512,95 @@
         </div>
         <div class="dash-card">
           <div class="dash-card-header">
-            <div class="dash-card-title">🪙 토큰 &amp; 무료 LLM 추이 (${escapeHtml(currentRange)})</div>
+            <div class="dash-card-title">🪙 토큰 추이 (${escapeHtml(currentRange)})</div>
             <div class="dash-chart-legend">
               <span><span class="dash-legend-dot" style="background:#fdd663;"></span>누적 In+Out 토큰</span>
-              <span>무료 LLM 포인트 ${freeCallPts.length}개</span>
             </div>
           </div>
           <div class="dash-chart-box">${tokSvg}</div>
         </div>
-      </div>
+      `;
+    }
 
-      ${renderFreeLlmSection(integ.freeLlm, integ.quotas)}
+    const freeSlot = document.getElementById('dash-freellm-slot');
+    if (freeSlot) {
+      freeSlot.innerHTML = renderFreeLlmHtml(integ.freeLlm, integ.quotas);
+    }
 
-      ${renderSessionsPanel(data.sessions)}
+    updateSessionsTableOnly(data.sessions);
 
-      <div class="dash-grid-2">
+    const infraSlot = document.getElementById('dash-infra-slot');
+    if (infraSlot) {
+      const disksHtml = (sys.disks || []).map((d) => `
+        <div class="dash-pill-item">
+          <div class="dash-pill-main">
+            <div class="dash-pill-name">${escapeHtml(d.mount)}</div>
+            <div class="dash-pill-sub">${d.healthy ? `${d.usedGb} / ${d.totalGb} GB (${d.usedPct}%)` : '응답 없음'}</div>
+          </div>
+          <span class="dash-badge ${d.healthy ? (d.usedPct > 85 ? 'dash-badge-warn' : 'dash-badge-ok') : 'dash-badge-err'}">${d.healthy ? `${d.usedPct}%` : '오류'}</span>
+        </div>
+      `).join('');
+
+      const servicesHtml = (sys.services || []).map((s) => `
+        <div class="dash-pill-item">
+          <div class="dash-pill-main">
+            <div class="dash-pill-name">${escapeHtml(s.name)}</div>
+            <div class="dash-pill-sub">${escapeHtml(s.active)} (${escapeHtml(s.sub)})</div>
+          </div>
+          <span class="dash-badge ${s.healthy ? 'dash-badge-ok' : 'dash-badge-err'}">${s.healthy ? 'Running' : 'Down'}</span>
+        </div>
+      `).join('');
+
+      const procsHtml = (sys.topProcesses || []).slice(0, 6).map((p) => `
+        <tr>
+          <td>${p.pid}</td>
+          <td><strong>${escapeHtml(p.comm)}</strong></td>
+          <td>${p.rssMb} MB</td>
+          <td>${p.cpuPct}%</td>
+        </tr>
+      `).join('');
+
+      const mcpsHtml = (integ.mcps || []).map((m) => `
+        <div class="dash-pill-item">
+          <div class="dash-pill-main">
+            <div class="dash-pill-name">${escapeHtml(m.name)}</div>
+            <div class="dash-pill-sub">${escapeHtml(m.detail)}</div>
+          </div>
+          <span class="dash-badge ${m.healthy ? 'dash-badge-ok' : 'dash-badge-err'}">${m.healthy ? '연결됨' : '미응답'}</span>
+        </div>
+      `).join('');
+
+      const extAiHtml = (integ.externalAi || []).map((a) => `
+        <div class="dash-pill-item">
+          <div class="dash-pill-main">
+            <div class="dash-pill-name">${escapeHtml(a.name)}</div>
+            <div class="dash-pill-sub">${escapeHtml(a.endpoint)}</div>
+          </div>
+          <span class="dash-badge ${a.healthy ? 'dash-badge-ok' : 'dash-badge-err'}">${a.healthy ? '활성' : '중지'}</span>
+        </div>
+      `).join('');
+
+      const imcHtml = (integ.imcChannels || []).map((c) => `
+        <div class="dash-pill-item">
+          <div class="dash-pill-main">
+            <div class="dash-pill-name">IMC: ${escapeHtml(c.sender)}</div>
+            <div class="dash-pill-sub">최근: ${escapeHtml(formatTimeKst(c.lastActivityAt))}</div>
+          </div>
+          <span class="dash-badge dash-badge-info">24h ${c.count24h}건</span>
+        </div>
+      `).join('');
+
+      const infraHtml = (integ.infra || []).map((i) => `
+        <div class="dash-pill-item">
+          <div class="dash-pill-main">
+            <div class="dash-pill-name">${escapeHtml(i.name)}</div>
+            <div class="dash-pill-sub">${escapeHtml(i.detail)}</div>
+          </div>
+          <span class="dash-badge ${i.healthy ? 'dash-badge-ok' : 'dash-badge-err'}">${i.healthy ? '정상' : '확인필요'}</span>
+        </div>
+      `).join('');
+
+      infraSlot.innerHTML = `
         <div class="dash-card">
           <div class="dash-card-header">
             <div class="dash-card-title">🖥️ N100 건강상태 · 서비스 · 프로세스</div>
@@ -527,88 +631,8 @@
           <div style="font-size:12px;color:var(--text-secondary);font-weight:600;">네트워크 · 스토리지 인프라</div>
           <div class="dash-pill-grid">${infraHtml}</div>
         </div>
-      </div>
-    `;
-  }
-
-  function bindDashboardEvents(container) {
-    const btnBack = container.querySelector('#btn-dash-back');
-    if (btnBack) {
-      btnBack.addEventListener('click', () => {
-        closeDashboard();
-        if (typeof onNavigateHome === 'function') onNavigateHome();
-      });
+      `;
     }
-
-    const btnAuto = container.querySelector('#btn-dash-autopoll');
-    if (btnAuto) {
-      btnAuto.addEventListener('click', () => {
-        autoRefreshEnabled = !autoRefreshEnabled;
-        restartPollTimer();
-        if (lastPayload) render(lastPayload);
-      });
-    }
-
-    const btnRef = container.querySelector('#btn-dash-refresh');
-    if (btnRef) {
-      btnRef.addEventListener('click', () => forceRefresh());
-    }
-
-    container.querySelectorAll('[data-range]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        currentRange = btn.getAttribute('data-range') || '24h';
-        fetchDashboard();
-      });
-    });
-
-    container.querySelectorAll('[data-sess-filter]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        sessionFilter = btn.getAttribute('data-sess-filter') || 'all';
-        if (lastPayload) render(lastPayload);
-      });
-    });
-
-    const sortEl = container.querySelector('#dash-session-sort');
-    if (sortEl) {
-      sortEl.addEventListener('change', (e) => {
-        sessionSort = e.target.value;
-        if (lastPayload) render(lastPayload);
-      });
-    }
-
-    const searchEl = container.querySelector('#dash-session-search');
-    if (searchEl) {
-      searchEl.addEventListener('input', (e) => {
-        const pos = e.target.selectionStart;
-        sessionSearch = e.target.value;
-        if (lastPayload) {
-          render(lastPayload);
-          const nextInput = container.querySelector('#dash-session-search');
-          if (nextInput) {
-            nextInput.focus();
-            try { nextInput.setSelectionRange(pos, pos); } catch (err) {}
-          }
-        }
-      });
-    }
-
-    container.querySelectorAll('.dash-session-row[data-clickable="1"]').forEach((row) => {
-      row.addEventListener('click', () => {
-        const cid = row.getAttribute('data-cid');
-        if (cid && typeof onSelectSessionId === 'function') {
-          closeDashboard();
-          onSelectSessionId(cid);
-        }
-      });
-    });
-  }
-
-  function render(data) {
-    const view = document.getElementById('dashboard-view');
-    if (!view) return;
-    lastPayload = data;
-    view.innerHTML = renderDashboardHtml(data);
-    bindDashboardEvents(view);
   }
 
   async function fetchDashboard() {
@@ -622,9 +646,9 @@
     } catch (err) {
       const view = document.getElementById('dashboard-view');
       if (view && !lastPayload) {
+        shellMounted = false;
         view.innerHTML = `<div class="dash-error-banner">대시보드 로드 실패: ${escapeHtml(err.message)} <button id="btn-dash-retry" class="dash-btn" style="margin-left:8px;">다시 시도</button></div>`;
-        const retry = view.querySelector('#btn-dash-retry');
-        if (retry) retry.addEventListener('click', fetchDashboard);
+        view.querySelector('#btn-dash-retry')?.addEventListener('click', fetchDashboard);
       }
     } finally {
       isFetching = false;
@@ -677,13 +701,20 @@
     const headerTitle = document.getElementById('current-session-title');
     const headerSubtitle = document.getElementById('current-session-subtitle');
     const headerBadge = document.getElementById('current-session-badge');
+    const chatSearchBar = document.getElementById('chat-search-bar');
+    const btnScrollBottom = document.getElementById('btn-scroll-bottom');
 
     if (emptyState) emptyState.style.display = 'none';
     if (chatHistory) chatHistory.style.display = 'none';
     if (composer) composer.style.display = 'none';
+    if (chatSearchBar) chatSearchBar.classList.remove('visible');
+    if (btnScrollBottom) btnScrollBottom.classList.remove('visible');
     if (view) {
       view.style.display = 'flex';
-      if (!lastPayload) {
+      if (lastPayload) {
+        render(lastPayload);
+      } else {
+        shellMounted = false;
         view.innerHTML = '<div class="dash-card" style="text-align:center;padding:32px;">📊 N100 통합 관제 데이터를 불러오는 중...</div>';
       }
     }
@@ -723,6 +754,7 @@
   window.SessionManagerDashboard = {
     openDashboard,
     closeDashboard,
+    refresh: forceRefresh,
     isOpen: () => isDashboardOpen,
   };
 })();

@@ -2,8 +2,10 @@
 """Incremental telemetry collector & 24h SQLite store for N100 Session Manager."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 import datetime
 import glob
+import hashlib
 import json
 import os
 import re
@@ -11,6 +13,7 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -21,7 +24,8 @@ BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
 DEFAULT_DB_PATH = DATA_DIR / "telemetry.db"
 DEFAULT_TRANSCRIPT_CACHE_PATH = DATA_DIR / "transcript_cache.json"
-DEFAULT_PROC_STAT_CACHE_PATH = DATA_DIR / "proc_stat_cache.json"
+DEFAULT_PROC_STAT_LIVE_CACHE_PATH = DATA_DIR / "proc_stat_live.json"
+DEFAULT_PROC_STAT_SNAP_CACHE_PATH = DATA_DIR / "proc_stat_snapshot.json"
 DEFAULT_PROBE_CACHE_PATH = DATA_DIR / "free_llm_probe_cache.json"
 
 DEFAULT_ENV_PATH = Path.home() / ".config" / "jarvis-llm" / "free_keys.env"
@@ -30,9 +34,11 @@ DEFAULT_CASUAL_QUOTA_PATH = Path("/home/ttolmany/scripts/kakao-jarvis-watcher/ca
 DEFAULT_IMC_OUTBOX_DIR = Path("/home/ttolmany/gdrive/IMCv2/outbox")
 
 KST = datetime.timezone(datetime.timedelta(hours=9))
+UTC = datetime.timezone.utc
 PROBE_CACHE_TTL_SEC = 60
 RETENTION_SEC = 86400
-MODEL_ENUM_RE = re.compile(rb"MODEL_[A-Z0-9_]+")
+STALE_RUNNING_SEC = 120
+MODEL_ENUM_RE = re.compile(rb"MODEL_PLACEHOLDER_M\d+|MODEL_OPENAI_[A-Z0-9_]+")
 
 DEFAULT_FREE_MODELS = {
     "gemini": "gemini-3.5-flash-lite",
@@ -48,8 +54,31 @@ ESTIMATED_DAILY_LIMITS = {
     "nvidia_nim": 1000,
 }
 
+MODEL_ALIASES = {
+    "MODEL_PLACEHOLDER_M532": "Gemini 4 Neon",
+    "MODEL_PLACEHOLDER_M531": "Gemini 4 Neon",
+    "MODEL_PLACEHOLDER_M427": "Gemini 4 Carbon",
+    "MODEL_PLACEHOLDER_M525": "Gemini 4 Hydrogen",
+    "MODEL_PLACEHOLDER_M526": "Gemini 4 Hydrogen",
+    "MODEL_PLACEHOLDER_M402": "Claude Opus 5.5",
+    "MODEL_PLACEHOLDER_M403": "Claude Opus 5.5",
+    "MODEL_PLACEHOLDER_M405": "Claude Sonnet 5.5",
+    "MODEL_PLACEHOLDER_M318": "Gemini 3.8 Flash",
+    "MODEL_PLACEHOLDER_M35": "Claude Sonnet 4.6",
+    "MODEL_PLACEHOLDER_M26": "Claude Opus 4.6",
+    "MODEL_OPENAI_GPT_OSS_120B_MEDIUM": "GPT-OSS 120B",
+}
+
 MODEL_CONTEXT_LIMITS = {
+    "MODEL_PLACEHOLDER_M532": 1000000,
+    "MODEL_PLACEHOLDER_M531": 1000000,
+    "MODEL_PLACEHOLDER_M427": 1000000,
+    "MODEL_PLACEHOLDER_M525": 1000000,
+    "MODEL_PLACEHOLDER_M526": 1000000,
     "MODEL_PLACEHOLDER_M318": 1000000,
+    "MODEL_PLACEHOLDER_M402": 200000,
+    "MODEL_PLACEHOLDER_M403": 200000,
+    "MODEL_PLACEHOLDER_M405": 200000,
     "MODEL_PLACEHOLDER_M35": 200000,
     "MODEL_PLACEHOLDER_M26": 200000,
 }
@@ -69,6 +98,34 @@ MONITORED_SERVICES = [
 ]
 
 
+def _safe_int(val: Any, default: int = 0) -> int:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        return int(val)
+    except (ValueError, TypeError):
+        return default
+
+
+def _parse_to_epoch(ts_val: Any) -> float:
+    if not ts_val:
+        return 0.0
+    if isinstance(ts_val, (int, float)) and not isinstance(ts_val, bool):
+        return float(ts_val)
+    s = str(ts_val).strip()
+    if not s:
+        return 0.0
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    try:
+        dt = datetime.datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=UTC)
+        return dt.timestamp()
+    except ValueError:
+        return 0.0
+
+
 def _read_json_safe(path: Path, default: Any) -> Any:
     try:
         if path.exists():
@@ -79,13 +136,26 @@ def _read_json_safe(path: Path, default: Any) -> Any:
 
 
 def _write_json_atomic(path: Path, payload: Any) -> None:
+    tmp_path: Optional[str] = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, path)
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=str(path.parent),
+            prefix=path.name + ".",
+            suffix=".tmp",
+            delete=False,
+        ) as tf:
+            tmp_path = tf.name
+            json.dump(payload, tf, ensure_ascii=False)
+        os.replace(tmp_path, path)
     except Exception:
-        pass
+        if tmp_path:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
 
 
 def _read_incremental_lines(
@@ -102,16 +172,16 @@ def _read_incremental_lines(
 
     inode = int(st.st_ino)
     size = int(st.st_size)
-    offset = int(entry.get("offset") or 0)
+    offset = _safe_int(entry.get("offset"), 0)
     prev_inode = entry.get("inode")
 
     reset = False
-    if prev_inode != inode or size < offset or "metrics" not in entry:
+    if prev_inode != inode or size < offset or "metrics" not in entry or not isinstance(entry.get("metrics"), dict):
         offset = 0
         reset = True
-        metrics = dict(initial_metrics)
+        metrics = json.loads(json.dumps(initial_metrics))
     else:
-        metrics = dict(entry.get("metrics") or initial_metrics)
+        metrics = json.loads(json.dumps(entry.get("metrics") or initial_metrics))
 
     if size == offset:
         entry.update({"inode": inode, "size": size, "offset": offset, "metrics": metrics})
@@ -161,13 +231,13 @@ def parse_agy_transcript_incremental(
         if obj.get("type") == "PLANNER_RESPONSE" or any(
             k in obj for k in ("input_tokens", "cache_read_tokens", "output_tokens")
         ):
-            inp = int(obj.get("input_tokens") or 0)
-            cache = int(obj.get("cache_read_tokens") or 0)
-            out = int(obj.get("output_tokens") or 0)
-            m["input_tokens"] += inp
-            m["cache_read_tokens"] += cache
-            m["output_tokens"] += out
-            m["turns"] += 1
+            inp = _safe_int(obj.get("input_tokens"), 0)
+            cache = _safe_int(obj.get("cache_read_tokens"), 0)
+            out = _safe_int(obj.get("output_tokens"), 0)
+            m["input_tokens"] = _safe_int(m.get("input_tokens"), 0) + inp
+            m["cache_read_tokens"] = _safe_int(m.get("cache_read_tokens"), 0) + cache
+            m["output_tokens"] = _safe_int(m.get("output_tokens"), 0) + out
+            m["turns"] = _safe_int(m.get("turns"), 0) + 1
             if inp + cache > 0:
                 m["context_tokens"] = inp + cache
     entry["metrics"] = m
@@ -185,9 +255,13 @@ def parse_claude_jsonl_incremental(
         "context_tokens": 0,
         "model": "",
         "turns": 0,
+        "seen_msgs": {},
     }
     entry, lines, _ = _read_incremental_lines(path, cache_entry, initial)
     m = dict(entry["metrics"])
+    seen = m.get("seen_msgs")
+    if not isinstance(seen, dict):
+        seen = {}
     for raw in lines:
         try:
             obj = json.loads(raw)
@@ -201,17 +275,34 @@ def parse_claude_jsonl_incremental(
             m["model"] = str(model)
         usage = msg.get("usage") if isinstance(msg.get("usage"), dict) else obj.get("usage")
         if isinstance(usage, dict):
-            inp = int(usage.get("input_tokens") or 0)
-            cache = int(usage.get("cache_read_input_tokens") or usage.get("cache_read_tokens") or 0)
-            cache_create = int(usage.get("cache_creation_input_tokens") or 0)
-            out = int(usage.get("output_tokens") or 0)
-            m["input_tokens"] += inp
-            m["cache_read_tokens"] += cache
-            m["output_tokens"] += out
-            m["turns"] += 1
-            ctx = inp + cache + cache_create
+            inp_raw = _safe_int(usage.get("input_tokens"), 0)
+            cache_create = _safe_int(usage.get("cache_creation_input_tokens"), 0)
+            inp = inp_raw + cache_create
+            cache = _safe_int(usage.get("cache_read_input_tokens") or usage.get("cache_read_tokens"), 0)
+            out = _safe_int(usage.get("output_tokens"), 0)
+            msg_id = msg.get("id") or obj.get("id")
+            if isinstance(msg_id, str) and msg_id:
+                prev = seen.get(msg_id)
+                if isinstance(prev, list) and len(prev) == 3:
+                    m["input_tokens"] = max(0, _safe_int(m.get("input_tokens"), 0) - _safe_int(prev[0], 0))
+                    m["cache_read_tokens"] = max(0, _safe_int(m.get("cache_read_tokens"), 0) - _safe_int(prev[1], 0))
+                    m["output_tokens"] = max(0, _safe_int(m.get("output_tokens"), 0) - _safe_int(prev[2], 0))
+                else:
+                    m["turns"] = _safe_int(m.get("turns"), 0) + 1
+                seen[msg_id] = [inp, cache, out]
+                if len(seen) > 300:
+                    oldest_key = next(iter(seen))
+                    seen.pop(oldest_key, None)
+            else:
+                m["turns"] = _safe_int(m.get("turns"), 0) + 1
+
+            m["input_tokens"] = _safe_int(m.get("input_tokens"), 0) + inp
+            m["cache_read_tokens"] = _safe_int(m.get("cache_read_tokens"), 0) + cache
+            m["output_tokens"] = _safe_int(m.get("output_tokens"), 0) + out
+            ctx = inp + cache
             if ctx > 0:
                 m["context_tokens"] = ctx
+    m["seen_msgs"] = seen
     entry["metrics"] = m
     return entry, m
 
@@ -244,16 +335,16 @@ def parse_codex_jsonl_incremental(
             info = payload.get("info") if isinstance(payload.get("info"), dict) else {}
             tot = info.get("total_token_usage") if isinstance(info.get("total_token_usage"), dict) else {}
             if tot:
-                m["input_tokens"] = int(tot.get("input_tokens") or m["input_tokens"])
-                m["cache_read_tokens"] = int(tot.get("cached_input_tokens") or m["cache_read_tokens"])
-                m["output_tokens"] = int(tot.get("output_tokens") or m["output_tokens"])
+                m["input_tokens"] = _safe_int(tot.get("input_tokens"), _safe_int(m.get("input_tokens"), 0))
+                m["cache_read_tokens"] = _safe_int(tot.get("cached_input_tokens"), _safe_int(m.get("cache_read_tokens"), 0))
+                m["output_tokens"] = _safe_int(tot.get("output_tokens"), _safe_int(m.get("output_tokens"), 0))
             last = info.get("last_token_usage") if isinstance(info.get("last_token_usage"), dict) else {}
             if last:
-                ctx = int(last.get("input_tokens") or 0) + int(last.get("cached_input_tokens") or 0)
+                ctx = _safe_int(last.get("input_tokens"), 0) + _safe_int(last.get("cached_input_tokens"), 0)
                 if ctx > 0:
                     m["context_tokens"] = ctx
-            win = info.get("model_context_window")
-            if isinstance(win, int) and win > 0:
+            win = _safe_int(info.get("model_context_window"), 0)
+            if win > 0:
                 m["context_limit"] = win
     entry["metrics"] = m
     return entry, m
@@ -261,7 +352,7 @@ def parse_codex_jsonl_incremental(
 
 def _extract_agy_model(conv_db_path: Path) -> str:
     if not conv_db_path.exists():
-        return "MODEL_PLACEHOLDER_M318"
+        return "MODEL_PLACEHOLDER_M532"
     try:
         con = sqlite3.connect(f"file:{conv_db_path}?mode=ro", uri=True, timeout=1)
         for row in con.execute("SELECT * FROM gen_metadata ORDER BY rowid DESC LIMIT 10"):
@@ -274,24 +365,18 @@ def _extract_agy_model(conv_db_path: Path) -> str:
         con.close()
     except Exception:
         pass
-    return "MODEL_PLACEHOLDER_M318"
+    return "MODEL_PLACEHOLDER_M532"
 
 
 def _friendly_model_name(model_id: str) -> str:
-    aliases = {
-        "MODEL_PLACEHOLDER_M318": "Gemini 3.8 Flash",
-        "MODEL_PLACEHOLDER_M35": "Claude Sonnet 4.6",
-        "MODEL_PLACEHOLDER_M26": "Claude Opus 4.6",
-        "MODEL_OPENAI_GPT_OSS_120B_MEDIUM": "GPT-OSS 120B",
-    }
-    return aliases.get(model_id, model_id or "Unknown")
+    return MODEL_ALIASES.get(model_id, model_id or "Unknown")
 
 
 def _context_limit_for_model(model_id: str) -> int:
     if model_id in MODEL_CONTEXT_LIMITS:
         return MODEL_CONTEXT_LIMITS[model_id]
     low = (model_id or "").lower()
-    if "gemini" in low or "m318" in low:
+    if "gemini" in low or "m318" in low or "m53" in low or "m52" in low or "m427" in low:
         return 1000000
     return 200000
 
@@ -325,7 +410,6 @@ def _read_process_list() -> List[Dict[str, Any]]:
 
 
 def _map_process_rss(procs: List[Dict[str, Any]]) -> Tuple[Dict[str, float], Dict[str, float]]:
-    """Map RSS MB to conversation IDs where identifiable and aggregate by source."""
     by_cid: Dict[str, float] = {}
     by_kind: Dict[str, float] = {"agy": 0.0, "claude": 0.0, "codex": 0.0}
     cid_re = re.compile(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})")
@@ -351,6 +435,7 @@ def _collect_agy_root_sessions(
     source_label: str,
     cache: Dict[str, Any],
     rss_by_cid: Dict[str, float],
+    now_ts: float,
 ) -> List[Dict[str, Any]]:
     sessions: List[Dict[str, Any]] = []
     db_path = cli_root / "conversation_summaries.db"
@@ -368,16 +453,19 @@ def _collect_agy_root_sessions(
         return sessions
 
     for cid, title, status, steps, not_idle, ltime, parent_cid, depth, killed in rows:
-        if killed or parent_cid or int(depth or 0) > 0:
+        if killed or parent_cid or _safe_int(depth, 0) > 0:
             continue
         t_path = cli_root / "brain" / cid / ".system_generated" / "logs" / "transcript.jsonl"
         conv_db = cli_root / "conversations" / f"{cid}.db"
 
         t_metrics = {"input_tokens": 0, "cache_read_tokens": 0, "output_tokens": 0, "context_tokens": 0}
         disk_bytes = 0
+        latest_mtime = 0.0
         if t_path.exists():
             try:
-                disk_bytes += t_path.stat().st_size
+                st = t_path.stat()
+                disk_bytes += st.st_size
+                latest_mtime = max(latest_mtime, st.st_mtime)
             except OSError:
                 pass
             cache_key = f"agy:{t_path}"
@@ -385,27 +473,33 @@ def _collect_agy_root_sessions(
             cache[cache_key] = new_entry
         if conv_db.exists():
             try:
-                disk_bytes += conv_db.stat().st_size
+                st = conv_db.stat()
+                disk_bytes += st.st_size
+                latest_mtime = max(latest_mtime, st.st_mtime)
             except OSError:
                 pass
 
         model_enum = _extract_agy_model(conv_db)
-        is_running = (status == "CASCADE_RUN_STATUS_RUNNING") or bool(not_idle)
+        is_running = (status == "CASCADE_RUN_STATUS_RUNNING") or (
+            bool(not_idle) and latest_mtime > 0 and (now_ts - latest_mtime) <= STALE_RUNNING_SEC
+        )
+        updated_epoch = _parse_to_epoch(ltime) or latest_mtime
         sessions.append({
             "id": cid,
             "source": source_label,
             "title": (title or "").strip() or f"세션 {cid[:8]}",
             "status": "running" if is_running else "idle",
-            "steps": int(steps or 0),
+            "steps": _safe_int(steps, 0),
             "model": _friendly_model_name(model_enum),
-            "inputTokens": int(t_metrics["input_tokens"]),
-            "cacheReadTokens": int(t_metrics["cache_read_tokens"]),
-            "outputTokens": int(t_metrics["output_tokens"]),
-            "contextTokens": int(t_metrics["context_tokens"]),
+            "inputTokens": _safe_int(t_metrics.get("input_tokens"), 0),
+            "cacheReadTokens": _safe_int(t_metrics.get("cache_read_tokens"), 0),
+            "outputTokens": _safe_int(t_metrics.get("output_tokens"), 0),
+            "contextTokens": _safe_int(t_metrics.get("context_tokens"), 0),
             "contextLimit": _context_limit_for_model(model_enum),
             "diskMb": round(disk_bytes / (1024 * 1024), 2),
             "rssMb": rss_by_cid.get(cid, 0.0),
             "updatedAt": str(ltime or ""),
+            "updatedAtEpoch": updated_epoch,
             "clickable": source_label == "agy",
         })
     return sessions
@@ -423,10 +517,11 @@ def collect_sessions(
     if procs is None:
         procs = _read_process_list()
     rss_by_cid, rss_by_kind = _map_process_rss(procs)
+    now_ts = time.time()
 
     sessions: List[Dict[str, Any]] = []
     try:
-        sessions.extend(_collect_agy_root_sessions(Path.home() / ".gemini/antigravity-cli", "agy", cache, rss_by_cid))
+        sessions.extend(_collect_agy_root_sessions(Path.home() / ".gemini/antigravity-cli", "agy", cache, rss_by_cid, now_ts))
     except Exception as exc:
         if errors is not None:
             errors.append({"section": "sessions.agy", "message": str(exc)})
@@ -434,7 +529,7 @@ def collect_sessions(
     try:
         fam_root = Path.home() / "family-env/.gemini/antigravity-cli"
         if fam_root.exists():
-            sessions.extend(_collect_agy_root_sessions(fam_root, "family", cache, rss_by_cid))
+            sessions.extend(_collect_agy_root_sessions(fam_root, "family", cache, rss_by_cid, now_ts))
     except Exception as exc:
         if errors is not None:
             errors.append({"section": "sessions.family", "message": str(exc)})
@@ -458,16 +553,17 @@ def collect_sessions(
                 "source": "claude",
                 "title": f"[{proj_name}] {p.stem[:8]}",
                 "status": "idle",
-                "steps": int(cm.get("turns") or 0),
+                "steps": _safe_int(cm.get("turns"), 0),
                 "model": cm.get("model") or "Claude Code",
-                "inputTokens": int(cm["input_tokens"]),
-                "cacheReadTokens": int(cm["cache_read_tokens"]),
-                "outputTokens": int(cm["output_tokens"]),
-                "contextTokens": int(cm["context_tokens"]),
+                "inputTokens": _safe_int(cm.get("input_tokens"), 0),
+                "cacheReadTokens": _safe_int(cm.get("cache_read_tokens"), 0),
+                "outputTokens": _safe_int(cm.get("output_tokens"), 0),
+                "contextTokens": _safe_int(cm.get("context_tokens"), 0),
                 "contextLimit": 200000,
                 "diskMb": round(st.st_size / (1024 * 1024), 2),
                 "rssMb": 0.0,
                 "updatedAt": datetime.datetime.fromtimestamp(st.st_mtime, KST).isoformat(),
+                "updatedAtEpoch": float(st.st_mtime),
                 "clickable": False,
             })
     except Exception as exc:
@@ -494,14 +590,15 @@ def collect_sessions(
                 "status": "idle",
                 "steps": 0,
                 "model": xm.get("model") or "Codex",
-                "inputTokens": int(xm["input_tokens"]),
-                "cacheReadTokens": int(xm["cache_read_tokens"]),
-                "outputTokens": int(xm["output_tokens"]),
-                "contextTokens": int(xm["context_tokens"]),
-                "contextLimit": int(xm.get("context_limit") or 200000),
+                "inputTokens": _safe_int(xm.get("input_tokens"), 0),
+                "cacheReadTokens": _safe_int(xm.get("cache_read_tokens"), 0),
+                "outputTokens": _safe_int(xm.get("output_tokens"), 0),
+                "contextTokens": _safe_int(xm.get("context_tokens"), 0),
+                "contextLimit": _safe_int(xm.get("context_limit"), 200000),
                 "diskMb": round(st.st_size / (1024 * 1024), 2),
                 "rssMb": 0.0,
                 "updatedAt": datetime.datetime.fromtimestamp(st.st_mtime, KST).isoformat(),
+                "updatedAtEpoch": float(st.st_mtime),
                 "clickable": False,
             })
     except Exception as exc:
@@ -509,11 +606,11 @@ def collect_sessions(
             errors.append({"section": "sessions.codex", "message": str(exc)})
 
     _write_json_atomic(cache_path, cache)
-    sessions.sort(key=lambda s: (s.get("status") == "running", s.get("updatedAt") or ""), reverse=True)
+    sessions.sort(key=lambda s: (s.get("status") == "running", float(s.get("updatedAtEpoch") or 0.0)), reverse=True)
     return sessions, rss_by_kind
 
 
-def _read_cpu_pct(proc_cache_path: Path = DEFAULT_PROC_STAT_CACHE_PATH) -> float:
+def _read_cpu_pct(proc_cache_path: Path = DEFAULT_PROC_STAT_LIVE_CACHE_PATH) -> float:
     def _sample() -> Tuple[int, int]:
         with open("/proc/stat", "r", encoding="utf-8") as f:
             parts = f.readline().split()[1:]
@@ -525,28 +622,50 @@ def _read_cpu_pct(proc_cache_path: Path = DEFAULT_PROC_STAT_CACHE_PATH) -> float
     try:
         prev = _read_json_safe(proc_cache_path, None)
         total1, idle1 = _sample()
-        if not prev or (time.time() - float(prev.get("ts") or 0)) > 120:
+        now = time.time()
+        if not prev or (now - float(prev.get("ts") or 0)) > 120:
             time.sleep(0.12)
             total2, idle2 = _sample()
-            _write_json_atomic(proc_cache_path, {"ts": time.time(), "total": total2, "idle": idle2})
             dt = total2 - total1
             di = idle2 - idle1
-        else:
-            dt = total1 - int(prev["total"])
-            di = idle1 - int(prev["idle"])
-            _write_json_atomic(proc_cache_path, {"ts": time.time(), "total": total1, "idle": idle1})
+            pct = round(max(0.0, min(100.0, (1.0 - (di / dt)) * 100.0)), 1) if dt > 0 else 0.0
+            _write_json_atomic(proc_cache_path, {"ts": time.time(), "total": total2, "idle": idle2, "lastPct": pct})
+            return pct
+        dt = total1 - _safe_int(prev.get("total"), 0)
+        di = idle1 - _safe_int(prev.get("idle"), 0)
         if dt <= 0:
-            return 0.0
-        return round(max(0.0, min(100.0, (1.0 - (di / dt)) * 100.0)), 1)
+            return float(prev.get("lastPct") or 0.0)
+        pct = round(max(0.0, min(100.0, (1.0 - (di / dt)) * 100.0)), 1)
+        _write_json_atomic(proc_cache_path, {"ts": now, "total": total1, "idle": idle1, "lastPct": pct})
+        return pct
     except Exception:
         return 0.0
+
+
+def _df_single(target: str) -> Tuple[Dict[str, Any], Optional[Dict[str, str]]]:
+    try:
+        out = subprocess.check_output(["df", "-k", target], text=True, timeout=1.5, stderr=subprocess.DEVNULL)
+        lines = out.strip().splitlines()
+        if len(lines) >= 2:
+            cols = lines[1].split()
+            total_gb = round(int(cols[1]) / (1024 * 1024), 1)
+            used_gb = round(int(cols[2]) / (1024 * 1024), 1)
+            pct = float(cols[4].rstrip("%"))
+            return {"mount": target, "totalGb": total_gb, "usedGb": used_gb, "usedPct": pct, "healthy": True}, None
+    except Exception as exc:
+        return {"mount": target, "totalGb": 0, "usedGb": 0, "usedPct": 0, "healthy": False}, {
+            "section": f"system.disk:{target}",
+            "message": str(exc),
+        }
+    return {"mount": target, "totalGb": 0, "usedGb": 0, "usedPct": 0, "healthy": False}, None
 
 
 def collect_system_health(
     procs: Optional[List[Dict[str, Any]]] = None,
     errors: Optional[List[Dict[str, str]]] = None,
+    proc_cache_path: Path = DEFAULT_PROC_STAT_LIVE_CACHE_PATH,
 ) -> Dict[str, Any]:
-    cpu_pct = _read_cpu_pct()
+    cpu_pct = _read_cpu_pct(proc_cache_path)
     load_avg = [0.0, 0.0, 0.0]
     try:
         parts = Path("/proc/loadavg").read_text(encoding="utf-8").split()
@@ -600,28 +719,19 @@ def collect_system_health(
             errors.append({"section": "system.mem", "message": str(exc)})
 
     disks: List[Dict[str, Any]] = []
-    for target in ("/", "/home/ttolmany/gdrive", "/home/ttolmany/nohmi_llmwiki"):
-        try:
-            if target != "/" and not os.path.exists(target):
-                continue
-            out = subprocess.check_output(["df", "-k", target], text=True, timeout=2, stderr=subprocess.DEVNULL)
-            lines = out.strip().splitlines()
-            if len(lines) >= 2:
-                cols = lines[1].split()
-                total_gb = round(int(cols[1]) / (1024 * 1024), 1)
-                used_gb = round(int(cols[2]) / (1024 * 1024), 1)
-                pct = float(cols[4].rstrip("%"))
-                disks.append({
-                    "mount": target,
-                    "totalGb": total_gb,
-                    "usedGb": used_gb,
-                    "usedPct": pct,
-                    "healthy": True,
-                })
-        except Exception as exc:
-            disks.append({"mount": target, "totalGb": 0, "usedGb": 0, "usedPct": 0, "healthy": False})
-            if errors is not None:
-                errors.append({"section": f"system.disk:{target}", "message": str(exc)})
+    targets = ["/", "/home/ttolmany/gdrive", "/home/ttolmany/nohmi_llmwiki"]
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        futures = [pool.submit(_df_single, t) for t in targets]
+        for t, fut in zip(targets, futures):
+            try:
+                d_row, err_row = fut.result(timeout=2.0)
+                disks.append(d_row)
+                if err_row and errors is not None:
+                    errors.append(err_row)
+            except Exception as exc:
+                disks.append({"mount": t, "totalGb": 0, "usedGb": 0, "usedPct": 0, "healthy": False})
+                if errors is not None:
+                    errors.append({"section": f"system.disk:{t}", "message": str(exc)})
 
     services: List[Dict[str, Any]] = []
     try:
@@ -668,20 +778,33 @@ def collect_system_health(
 
 
 def _load_env_metadata_only(env_path: Path) -> Tuple[bool, bool, Dict[str, str], Dict[str, str]]:
-    """Read free_keys.env in memory; return (exists, enabled, configured_keys_in_mem, models)."""
-    if not env_path.exists():
-        return False, False, {}, dict(DEFAULT_FREE_MODELS)
-
+    """Read free_keys.env in memory + explicit os.environ overrides."""
     raw_vals: Dict[str, str] = {}
-    try:
-        for line in env_path.read_text(encoding="utf-8").splitlines():
-            s = line.strip()
-            if not s or s.startswith("#") or "=" not in s:
-                continue
-            k, v = s.split("=", 1)
-            raw_vals[k.strip()] = v.strip().strip('"').strip("'")
-    except OSError:
-        return True, False, {}, dict(DEFAULT_FREE_MODELS)
+    env_exists = env_path.exists()
+    if env_exists:
+        try:
+            for line in env_path.read_text(encoding="utf-8").splitlines():
+                s = line.strip()
+                if not s or s.startswith("#") or "=" not in s:
+                    continue
+                k, v = s.split("=", 1)
+                raw_vals[k.strip()] = v.strip().strip('"').strip("'")
+        except OSError:
+            pass
+
+    for key in (
+        "USE_FREE_LLM",
+        "GEMINI_API_KEY",
+        "GEMINI_MODEL",
+        "GROQ_API_KEY",
+        "GROQ_MODEL",
+        "OPENROUTER_API_KEY",
+        "OPENROUTER_MODEL",
+        "NVIDIA_NIM_API_KEY",
+        "NVIDIA_NIM_MODEL",
+    ):
+        if os.environ.get(key):
+            raw_vals[key] = os.environ[key]
 
     enabled = raw_vals.get("USE_FREE_LLM", "false").strip().lower() in ("1", "true", "yes", "on")
     keys = {
@@ -696,7 +819,7 @@ def _load_env_metadata_only(env_path: Path) -> Tuple[bool, bool, Dict[str, str],
         "openrouter": raw_vals.get("OPENROUTER_MODEL") or DEFAULT_FREE_MODELS["openrouter"],
         "nvidia_nim": raw_vals.get("NVIDIA_NIM_MODEL") or DEFAULT_FREE_MODELS["nvidia_nim"],
     }
-    return True, enabled, keys, models
+    return env_exists, enabled, keys, models
 
 
 def _default_http_get(url: str, headers: Dict[str, str], timeout: int = 3) -> Tuple[int, Dict[str, Any]]:
@@ -713,6 +836,11 @@ def _default_http_get(url: str, headers: Dict[str, str], timeout: int = 3) -> Tu
         return 0, {}
 
 
+def _keys_fingerprint(keys: Dict[str, str]) -> str:
+    joined = "|".join(f"{k}:{hashlib.sha256((keys.get(k) or '').encode('utf-8')).hexdigest()[:8]}" for k in sorted(keys))
+    return hashlib.sha256(joined.encode("utf-8")).hexdigest()[:16]
+
+
 def _probe_free_providers(
     keys: Dict[str, str],
     probe_cache_path: Path,
@@ -720,11 +848,13 @@ def _probe_free_providers(
     http_get_fn: Callable[[str, Dict[str, str], int], Tuple[int, Dict[str, Any]]],
     now_ts: int,
 ) -> Dict[str, Dict[str, Any]]:
+    fp = _keys_fingerprint(keys)
     cached = _read_json_safe(probe_cache_path, {})
     if (
         not refresh_probes
         and isinstance(cached, dict)
-        and (now_ts - int(cached.get("ts") or 0)) < PROBE_CACHE_TTL_SEC
+        and cached.get("fingerprint") == fp
+        and (now_ts - _safe_int(cached.get("ts"), 0)) < PROBE_CACHE_TTL_SEC
         and isinstance(cached.get("probes"), dict)
     ):
         return cached["probes"]
@@ -735,15 +865,17 @@ def _probe_free_providers(
         "openrouter": ("https://openrouter.ai/api/v1/key", lambda k: {"Authorization": f"Bearer {k}"}),
         "nvidia_nim": ("https://integrate.api.nvidia.com/v1/models", lambda k: {"Authorization": f"Bearer {k}"}),
     }
-    probes: Dict[str, Dict[str, Any]] = {}
-    for pid, (url, hdr_fn) in specs.items():
+
+    def _run_one(pid: str, url: str, hdr_fn: Callable[[str], Dict[str, str]]) -> Tuple[str, Dict[str, Any]]:
         api_key = keys.get(pid, "")
         if not api_key:
-            probes[pid] = {"ok": False, "httpStatus": 0, "checkedAt": now_ts, "data": {}}
-            continue
-        code, body = http_get_fn(url, hdr_fn(api_key), 3)
+            return pid, {"ok": False, "httpStatus": 0, "checkedAt": now_ts, "data": {}}
+        try:
+            code, body = http_get_fn(url, hdr_fn(api_key), 3)
+        except Exception:
+            return pid, {"ok": False, "httpStatus": 0, "checkedAt": now_ts, "data": {}}
         safe_data: Dict[str, Any] = {}
-        if pid == "openrouter" and code == 200 and isinstance(body.get("data"), dict):
+        if pid == "openrouter" and code == 200 and isinstance(body, dict) and isinstance(body.get("data"), dict):
             d = body["data"]
             safe_data = {
                 "usage": d.get("usage"),
@@ -754,14 +886,24 @@ def _probe_free_providers(
                 "isFreeTier": bool(d.get("is_free_tier")),
                 "rateLimit": d.get("rate_limit") if isinstance(d.get("rate_limit"), dict) else {},
             }
-        probes[pid] = {
-            "ok": 200 <= code < 300,
-            "httpStatus": int(code),
+        return pid, {
+            "ok": 200 <= _safe_int(code, 0) < 300,
+            "httpStatus": _safe_int(code, 0),
             "checkedAt": now_ts,
             "data": safe_data,
         }
 
-    _write_json_atomic(probe_cache_path, {"ts": now_ts, "probes": probes})
+    probes: Dict[str, Dict[str, Any]] = {}
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futs = {pid: pool.submit(_run_one, pid, url, hdr_fn) for pid, (url, hdr_fn) in specs.items()}
+        for pid, fut in futs.items():
+            try:
+                _, res_obj = fut.result(timeout=4.0)
+                probes[pid] = res_obj
+            except Exception:
+                probes[pid] = {"ok": False, "httpStatus": 0, "checkedAt": now_ts, "data": {}}
+
+    _write_json_atomic(probe_cache_path, {"ts": now_ts, "fingerprint": fp, "probes": probes})
     return probes
 
 
@@ -808,18 +950,18 @@ def collect_free_llm_status(
                     pid = ev.get("provider")
                     if pid not in stats:
                         continue
-                    ev_ts = int(ev.get("ts") or 0)
-                    ev_day = datetime.datetime.fromtimestamp(ev_ts, KST).strftime("%Y-%m-%d") if ev_ts else ""
+                    ev_ts = _safe_int(ev.get("ts"), 0)
+                    ev_day = datetime.datetime.fromtimestamp(ev_ts, KST).strftime("%Y-%m-%d") if ev_ts > 0 else ""
                     if ev_day == today_kst:
                         stats[pid]["callsToday"] += 1
-                        stats[pid]["tokensToday"] += int(ev.get("totalTokens") or 0)
+                        stats[pid]["tokensToday"] += _safe_int(ev.get("totalTokens"), 0)
                         if not ev.get("ok"):
                             stats[pid]["errorsToday"] += 1
-                    if ev_ts and (stats[pid]["lastCallAt"] is None or ev_ts > stats[pid]["lastCallAt"]):
+                    if ev_ts > 0 and (stats[pid]["lastCallAt"] is None or ev_ts > stats[pid]["lastCallAt"]):
                         stats[pid]["lastCallAt"] = ev_ts
                         if isinstance(ev.get("rateLimit"), dict) and ev["rateLimit"]:
                             stats[pid]["lastRateLimit"] = ev["rateLimit"]
-                    if int(ev.get("httpStatus") or 0) == 429:
+                    if _safe_int(ev.get("httpStatus"), 0) == 429 and ev_ts > 0:
                         if stats[pid]["last429At"] is None or ev_ts > stats[pid]["last429At"]:
                             stats[pid]["last429At"] = ev_ts
         except OSError:
@@ -863,11 +1005,14 @@ def collect_free_llm_status(
             usage_daily = d.get("usageDaily")
             if isinstance(limit_total, (int, float)) and limit_total > 0 and isinstance(remaining_limit, (int, float)):
                 remaining_pct = round(max(0.0, min(100.0, (remaining_limit / limit_total) * 100.0)), 1)
+            else:
+                limit_total = est_limit
+                source_type = "local_estimated"
         elif rl and ("remainingRequests" in rl or "remainingTokens" in rl):
             source_type = "header_cached"
-            lim_req = rl.get("limitRequests")
-            rem_req = rl.get("remainingRequests")
-            if isinstance(lim_req, int) and lim_req > 0 and isinstance(rem_req, int):
+            lim_req = _safe_int(rl.get("limitRequests"), 0)
+            rem_req = _safe_int(rl.get("remainingRequests"), -1)
+            if lim_req > 0 and rem_req >= 0:
                 limit_total = lim_req
                 remaining_limit = rem_req
                 remaining_pct = round(max(0.0, min(100.0, (rem_req / lim_req) * 100.0)), 1)
@@ -877,7 +1022,7 @@ def collect_free_llm_status(
             "name": labels[pid],
             "configured": configured,
             "status": status,
-            "httpStatus": int(pr.get("httpStatus") or 0),
+            "httpStatus": _safe_int(pr.get("httpStatus"), 0),
             "model": models[pid],
             "sourceType": source_type,
             "callsToday": st_row["callsToday"],
@@ -898,7 +1043,7 @@ def collect_free_llm_status(
     if Path(casual_quota_path).exists():
         cq = _read_json_safe(Path(casual_quota_path), {})
         if isinstance(cq, dict):
-            used = int(cq.get("used") or 0) if cq.get("date") == today_kst else 0
+            used = _safe_int(cq.get("used"), 0) if cq.get("date") == today_kst else 0
             casual = {
                 "date": today_kst,
                 "used": max(0, used),
@@ -923,101 +1068,135 @@ def _check_tcp(host: str, port: int, timeout: float = 0.8) -> bool:
         return False
 
 
+def _run_with_timeout(fn: Callable[[], Any], timeout: float, default: Any) -> Any:
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        fut = pool.submit(fn)
+        try:
+            return fut.result(timeout=timeout)
+        except (FutureTimeout, Exception):
+            return default
+
+
+def _scan_imc_channels() -> List[Dict[str, Any]]:
+    imc_channels: List[Dict[str, Any]] = []
+    now_ts = time.time()
+    if not DEFAULT_IMC_OUTBOX_DIR.is_dir():
+        return imc_channels
+    for d in sorted(DEFAULT_IMC_OUTBOX_DIR.iterdir()):
+        if not d.is_dir():
+            continue
+        latest_mtime = 0.0
+        count_24h = 0
+        try:
+            for f in d.iterdir():
+                if not f.is_file():
+                    continue
+                mt = f.stat().st_mtime
+                if mt > latest_mtime:
+                    latest_mtime = mt
+                if (now_ts - mt) <= 86400:
+                    count_24h += 1
+        except OSError:
+            pass
+        imc_channels.append({
+            "sender": d.name,
+            "count24h": count_24h,
+            "lastActivityAt": datetime.datetime.fromtimestamp(latest_mtime, KST).isoformat() if latest_mtime else None,
+        })
+    return imc_channels
+
+
 def collect_integrations(
     procs: Optional[List[Dict[str, Any]]] = None,
     errors: Optional[List[Dict[str, str]]] = None,
     refresh_probes: bool = False,
+    services: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     if procs is None:
         procs = _read_process_list()
     all_args = "\n".join(p["args"] for p in procs)
+    svc_healthy = {s.get("name"): bool(s.get("healthy")) for s in (services or [])}
 
     # MCP servers
     mcps: List[Dict[str, Any]] = []
-    mcp_dir = Path.home() / ".gemini/antigravity-cli/mcp"
-    if mcp_dir.is_dir():
-        for entry in sorted(mcp_dir.iterdir()):
-            if not entry.is_dir():
-                continue
-            name = entry.name
-            healthy = True
-            detail = "configured"
-            if name == "rag":
-                healthy = _check_tcp("127.0.0.1", 8791)
-                detail = "localhost:8791"
-            elif name == "law-apt":
-                detail = "stdio/local"
-            mcps.append({"name": name, "healthy": healthy, "detail": detail})
-
-    # External AI services
-    external_ai = [
-        {
-            "name": "voice-server (Claude)",
-            "endpoint": "100.88.152.120:8787",
-            "healthy": ("voice-server/venv" in all_args) or _check_tcp("100.88.152.120", 8787),
-        },
-        {
-            "name": "voice-server-agy (피클 아이유)",
-            "endpoint": "100.88.152.120:8788",
-            "healthy": ("voice-server-agy" in all_args) or _check_tcp("100.88.152.120", 8788),
-        },
-        {
-            "name": "codex-session-bridge",
-            "endpoint": "/opt/codex-session-bridge",
-            "healthy": "codex-session-bridge" in all_args,
-        },
-        {
-            "name": "imc-notify",
-            "endpoint": "IMC Inbox Watcher",
-            "healthy": "imc-notify" in all_args or "imc_notify" in all_args or True,
-        },
-    ]
-
-    # IMC channels (metadata only — never read file contents)
-    imc_channels: List[Dict[str, Any]] = []
-    now_ts = time.time()
-    if DEFAULT_IMC_OUTBOX_DIR.is_dir():
-        try:
-            for d in sorted(DEFAULT_IMC_OUTBOX_DIR.iterdir()):
-                if not d.is_dir():
-                    continue
-                latest_mtime = 0.0
-                count_24h = 0
-                try:
-                    for f in d.iterdir():
-                        if not f.is_file():
-                            continue
-                        mt = f.stat().st_mtime
-                        if mt > latest_mtime:
-                            latest_mtime = mt
-                        if (now_ts - mt) <= 86400:
-                            count_24h += 1
-                except OSError:
-                    pass
-                imc_channels.append({
-                    "sender": d.name,
-                    "count24h": count_24h,
-                    "lastActivityAt": datetime.datetime.fromtimestamp(latest_mtime, KST).isoformat() if latest_mtime else None,
-                })
-        except Exception as exc:
-            if errors is not None:
-                errors.append({"section": "integrations.imc", "message": str(exc)})
-
-    # Infra
-    ts_ok = False
     try:
-        ip_out = subprocess.check_output(["ip", "-o", "-4", "addr", "show", "tailscale0"], text=True, timeout=1.5, stderr=subprocess.DEVNULL)
-        ts_ok = "100." in ip_out
-    except Exception:
-        pass
+        mcp_dir = Path.home() / ".gemini/antigravity-cli/mcp"
+        if mcp_dir.is_dir():
+            rag_up = svc_healthy.get("rag-mcp")
+            for entry in sorted(mcp_dir.iterdir()):
+                if not entry.is_dir():
+                    continue
+                name = entry.name
+                healthy = True
+                detail = "configured"
+                if name == "rag":
+                    healthy = rag_up if rag_up is not None else _check_tcp("127.0.0.1", 8791)
+                    detail = "localhost:8791"
+                elif name == "law-apt":
+                    detail = "stdio/local"
+                mcps.append({"name": name, "healthy": healthy, "detail": detail})
+    except Exception as exc:
+        if errors is not None:
+            errors.append({"section": "integrations.mcps", "message": str(exc)})
+
+    # Parallel network/mount/IMC checks with timeout protection against FUSE hang
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        f_v1 = pool.submit(_check_tcp, "100.88.152.120", 8787)
+        f_v2 = pool.submit(_check_tcp, "100.88.152.120", 8788)
+        f_ts = pool.submit(
+            subprocess.check_output,
+            ["ip", "-o", "-4", "addr", "show", "tailscale0"],
+            text=True,
+            timeout=1.5,
+            stderr=subprocess.DEVNULL,
+        )
+        f_gd = pool.submit(os.path.ismount, "/home/ttolmany/gdrive")
+        f_nw = pool.submit(os.path.ismount, "/home/ttolmany/nohmi_llmwiki")
+        f_imc = pool.submit(_scan_imc_channels)
+
+        def _safe_res(fut, timeout=1.5, default=False):
+            try:
+                return fut.result(timeout=timeout)
+            except Exception:
+                return default
+
+        v1_up = ("voice-server/venv" in all_args) or bool(_safe_res(f_v1, 1.2, False))
+        v2_up = bool(svc_healthy.get("voice-server-agy")) or ("voice-server-agy" in all_args) or bool(_safe_res(f_v2, 1.2, False))
+        imc_up = bool(svc_healthy.get("imc-notify")) or ("imc-notify" in all_args) or ("imc_notify" in all_args)
+        ts_out = _safe_res(f_ts, 1.5, "")
+        ts_ok = isinstance(ts_out, str) and ("100." in ts_out)
+        gd_ok = bool(_safe_res(f_gd, 1.5, False))
+        nw_ok = bool(_safe_res(f_nw, 1.5, False))
+        imc_channels = _safe_res(f_imc, 2.0, [])
+        if not isinstance(imc_channels, list):
+            imc_channels = []
+
+    external_ai = [
+        {"name": "voice-server (Claude)", "endpoint": "100.88.152.120:8787", "healthy": v1_up},
+        {"name": "voice-server-agy (피클 아이유)", "endpoint": "100.88.152.120:8788", "healthy": v2_up},
+        {"name": "codex-session-bridge", "endpoint": "/opt/codex-session-bridge", "healthy": "codex-session-bridge" in all_args},
+        {"name": "imc-notify", "endpoint": "IMC Inbox Watcher", "healthy": imc_up},
+    ]
 
     infra = [
         {"name": "Tailscale", "healthy": ts_ok, "detail": "tailscale0" if ts_ok else "offline"},
-        {"name": "rclone gdrive", "healthy": os.path.ismount("/home/ttolmany/gdrive"), "detail": "~/gdrive"},
-        {"name": "rclone nohmi_wiki", "healthy": os.path.ismount("/home/ttolmany/nohmi_llmwiki"), "detail": "~/nohmi_llmwiki"},
+        {"name": "rclone gdrive", "healthy": gd_ok, "detail": "~/gdrive"},
+        {"name": "rclone nohmi_wiki", "healthy": nw_ok, "detail": "~/nohmi_llmwiki"},
     ]
 
-    free_llm = collect_free_llm_status(refresh_probes=refresh_probes)
+    try:
+        free_llm = collect_free_llm_status(refresh_probes=refresh_probes)
+    except Exception as exc:
+        if errors is not None:
+            errors.append({"section": "integrations.freeLlm", "message": str(exc)})
+        free_llm = {
+            "enabled": False,
+            "envPathExists": False,
+            "fallbackOrder": ["gemini", "groq", "openrouter", "nvidia_nim"],
+            "providers": [],
+            "casualQuota": {"date": datetime.datetime.now(KST).strftime("%Y-%m-%d"), "used": 0, "limit": 10, "remaining": 10},
+        }
+
     return {
         "quotas": [],
         "freeLlm": free_llm,
@@ -1122,13 +1301,59 @@ def query_history(
         conn.close()
 
 
-def collect_live_dashboard(range_key: str = "24h", refresh_probes: bool = False) -> Dict[str, Any]:
+def collect_live_dashboard(
+    range_key: str = "24h",
+    refresh_probes: bool = False,
+    is_snapshot: bool = False,
+) -> Dict[str, Any]:
     errors: List[Dict[str, str]] = []
     procs = _read_process_list()
-    sessions, _ = collect_sessions(procs=procs, errors=errors)
-    system = collect_system_health(procs=procs, errors=errors)
-    integrations = collect_integrations(procs=procs, errors=errors, refresh_probes=refresh_probes)
-    history = {"range": range_key, **query_history(str(DEFAULT_DB_PATH), range_key)}
+    proc_cache = DEFAULT_PROC_STAT_SNAP_CACHE_PATH if is_snapshot else DEFAULT_PROC_STAT_LIVE_CACHE_PATH
+
+    sessions: List[Dict[str, Any]] = []
+    try:
+        sessions, _ = collect_sessions(procs=procs, errors=errors)
+    except Exception as exc:
+        errors.append({"section": "sessions", "message": str(exc)})
+
+    system: Dict[str, Any] = {
+        "cpuPct": 0.0,
+        "loadAvg": [0.0, 0.0, 0.0],
+        "tempC": None,
+        "mem": {"totalMb": 0.0, "usedMb": 0.0, "availableMb": 0.0, "usedPct": 0.0},
+        "swap": {"totalMb": 0.0, "usedMb": 0.0, "usedPct": 0.0},
+        "disks": [],
+        "services": [],
+        "topProcesses": [],
+    }
+    try:
+        system = collect_system_health(procs=procs, errors=errors, proc_cache_path=proc_cache)
+    except Exception as exc:
+        errors.append({"section": "system", "message": str(exc)})
+
+    integrations: Dict[str, Any] = {
+        "quotas": [],
+        "freeLlm": {"enabled": False, "envPathExists": False, "fallbackOrder": [], "providers": [], "casualQuota": {"used": 0, "limit": 10, "remaining": 10}},
+        "mcps": [],
+        "externalAi": [],
+        "imcChannels": [],
+        "infra": [],
+    }
+    try:
+        integrations = collect_integrations(
+            procs=procs,
+            errors=errors,
+            refresh_probes=refresh_probes,
+            services=system.get("services"),
+        )
+    except Exception as exc:
+        errors.append({"section": "integrations", "message": str(exc)})
+
+    history: Dict[str, Any] = {"range": range_key, "system": [], "tokens": [], "freeLlm": []}
+    try:
+        history = {"range": range_key, **query_history(str(DEFAULT_DB_PATH), range_key)}
+    except Exception as exc:
+        errors.append({"section": "history", "message": str(exc)})
 
     total_inp = sum(s["inputTokens"] for s in sessions)
     total_cache = sum(s["cacheReadTokens"] for s in sessions)
@@ -1173,7 +1398,7 @@ def collect_live_dashboard(range_key: str = "24h", refresh_probes: bool = False)
 
 def run_snapshot() -> None:
     now_ts = int(time.time())
-    data = collect_live_dashboard(range_key="1h", refresh_probes=False)
+    data = collect_live_dashboard(range_key="1h", refresh_probes=False, is_snapshot=True)
     k = data["kpis"]
     sys_row = {
         "cpu_pct": k["cpuPct"],
@@ -1209,7 +1434,7 @@ def main() -> int:
     if args.snapshot:
         run_snapshot()
         return 0
-    payload = collect_live_dashboard(range_key=args.range, refresh_probes=args.refresh_probes)
+    payload = collect_live_dashboard(range_key=args.range, refresh_probes=args.refresh_probes, is_snapshot=False)
     print(json.dumps(payload, ensure_ascii=False))
     return 0
 

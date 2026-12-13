@@ -63,23 +63,39 @@ class TestTelemetryCollector(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             cl = Path(tmp) / "claude.jsonl"
             cl.write_text(
-                json.dumps({
-                    "message": {
-                        "model": "claude-sonnet-4-6",
-                        "usage": {
-                            "input_tokens": 50,
-                            "cache_read_input_tokens": 150,
-                            "output_tokens": 25,
-                        },
-                    }
-                }) + "\n",
+                "\n".join([
+                    json.dumps({
+                        "message": {
+                            "id": "msg_1",
+                            "model": "claude-sonnet-4-6",
+                            "usage": {
+                                "input_tokens": 50,
+                                "cache_read_input_tokens": 150,
+                                "output_tokens": 25,
+                            },
+                        }
+                    }),
+                    # Same message.id emitted again for tool_use block -> must NOT double-count
+                    json.dumps({
+                        "message": {
+                            "id": "msg_1",
+                            "model": "claude-sonnet-4-6",
+                            "usage": {
+                                "input_tokens": 50,
+                                "cache_read_input_tokens": 150,
+                                "cache_creation_input_tokens": 20,
+                                "output_tokens": 35,
+                            },
+                        }
+                    }),
+                ]) + "\n",
                 encoding="utf-8",
             )
             _, cm = tc.parse_claude_jsonl_incremental(str(cl), {})
-            self.assertEqual(cm["input_tokens"], 50)
+            self.assertEqual(cm["input_tokens"], 70)
             self.assertEqual(cm["cache_read_tokens"], 150)
-            self.assertEqual(cm["output_tokens"], 25)
-            self.assertEqual(cm["context_tokens"], 200)
+            self.assertEqual(cm["output_tokens"], 35)
+            self.assertEqual(cm["context_tokens"], 220)
             self.assertEqual(cm["model"], "claude-sonnet-4-6")
 
             cx = Path(tmp) / "codex.jsonl"
@@ -110,6 +126,74 @@ class TestTelemetryCollector(unittest.TestCase):
             self.assertEqual(xm["output_tokens"], 120)
             self.assertEqual(xm["context_tokens"], 500)
             self.assertEqual(xm["context_limit"], 200000)
+
+    def test_corrupted_field_types_and_model_aliases_and_utc_sort(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "bad_types.jsonl"
+            p.write_text(
+                "\n".join([
+                    json.dumps({"type": "PLANNER_RESPONSE", "input_tokens": "N/A", "cache_read_tokens": {}, "output_tokens": None}),
+                    json.dumps({"type": "PLANNER_RESPONSE", "input_tokens": 15, "cache_read_tokens": 25, "output_tokens": 5}),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+            _, m = tc.parse_agy_transcript_incremental(str(p), {})
+            self.assertEqual(m["input_tokens"], 15)
+            self.assertEqual(m["output_tokens"], 5)
+
+            # Usage log with invalid field types must not crash collect_free_llm_status
+            tmp_path = Path(tmp)
+            env_path = tmp_path / "free_keys.env"
+            env_path.write_text("USE_FREE_LLM=true\n", encoding="utf-8")
+            usage_path = tmp_path / "usage.jsonl"
+            usage_path.write_text(
+                json.dumps({"ts": "bad_ts", "provider": "gemini", "totalTokens": "bad_tok", "httpStatus": "oops"}) + "\n",
+                encoding="utf-8",
+            )
+            res = tc.collect_free_llm_status(
+                env_path=env_path,
+                usage_log_path=usage_path,
+                probe_cache_path=tmp_path / "probe.json",
+                casual_quota_path=tmp_path / "casual.json",
+                http_get_fn=lambda u, h, t: (200, {}),
+                now_ts=1700000000,
+            )
+            self.assertIn("providers", res)
+
+            # Modern model aliases & 1M context limit for Gemini 4
+            self.assertIn("Gemini 4", tc._friendly_model_name("MODEL_PLACEHOLDER_M525"))
+            self.assertEqual(tc._context_limit_for_model("MODEL_PLACEHOLDER_M525"), 1000000)
+            self.assertIn("Claude Opus 5.5", tc._friendly_model_name("MODEL_PLACEHOLDER_M402"))
+
+            # UTC vs KST timestamp normalization: 01:00 UTC == 10:00 KST, so 10:05 KST > 01:00 UTC
+            t_utc = tc._parse_to_epoch("2026-12-13 01:00:00+00:00")
+            t_kst = tc._parse_to_epoch("2026-12-13T10:05:00+09:00")
+            self.assertGreater(t_kst, t_utc)
+
+    def test_parallel_probe_isolation_and_timeout_guard(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            env_path = tmp_path / "free_keys.env"
+            env_path.write_text("USE_FREE_LLM=true\nGEMINI_API_KEY=k1\nGROQ_API_KEY=k2\n", encoding="utf-8")
+            import time as _time
+
+            def slow_or_failing_get(url, headers, timeout):
+                if "groq" in url:
+                    raise RuntimeError("boom")
+                _time.sleep(0.05)
+                return 200, {}
+
+            res = tc.collect_free_llm_status(
+                env_path=env_path,
+                usage_log_path=tmp_path / "u.jsonl",
+                probe_cache_path=tmp_path / "p.json",
+                casual_quota_path=tmp_path / "c.json",
+                http_get_fn=slow_or_failing_get,
+                now_ts=1700000000,
+            )
+            by_id = {p["id"]: p for p in res["providers"]}
+            self.assertEqual(by_id["gemini"]["status"], "ready")
+            self.assertEqual(by_id["groq"]["status"], "error")
 
     def test_free_llm_status_aggregation_and_secret_redaction(self):
         with tempfile.TemporaryDirectory() as tmp:
