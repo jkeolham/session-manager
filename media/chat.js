@@ -138,6 +138,36 @@ function parseMarkdownBlockquotes(text, quoteBlocks) {
   });
 }
 
+// agy v1.5.32: CommonMark 링크 title("..." / '...' / (...))이 목적지에 섞이지 않게 분리.
+// 입력은 escapeHtml을 거친 텍스트라 구분자가 &quot; / &#039; / &lt; &gt; 형태다.
+// 꺾쇠 목적지(공백 포함 경로), 균형 괄호, 이스케이프된 대괄호도 처리한다.
+function replaceMarkdownLinks(escapedText) {
+  const linkRegex = /\[((?:\\.|[^\]\\])+)\]\(\s*(?:&lt;(.+?)&gt;|((?:\\.|[^()\s]|\([^()\s]*\))+))(?:\s+(?:&quot;(.+?)&quot;|&#039;(.+?)&#039;|\(([^)\n]*)\)))?\s*\)/g;
+  return escapedText.replace(linkRegex, (match, label, angleHref, bareHref, dqTitle, sqTitle, parenTitle) => {
+    const href = (angleHref || bareHref || '').replace(/\\([()\[\]])/g, '$1');
+    const title = dqTitle || sqTitle || parenTitle || '';
+    const cleanLabel = label.replace(/\\([\[\]])/g, '$1');
+    const titleAttr = title ? ` title="${title}"` : '';
+    return `<a href="${href}" class="chat-link" data-url="${href}"${titleAttr}>${cleanLabel}</a>`;
+  });
+}
+
+// agy v1.5.32: 스트리밍 표 가로 흔들림 완화. 헤더·완성 행 기준 열 너비를
+// 5% 단위로 양자화(히스테리시스)한 colgroup을 만든다.
+function tableColgroupHtml(headerCols, rowsData) {
+  const weights = headerCols.map((h, i) => {
+    let maxLen = String(h || '').length;
+    for (const row of rowsData) maxLen = Math.max(maxLen, String(row[i] || '').length);
+    return Math.min(40, Math.max(4, maxLen));
+  });
+  const total = weights.reduce((a, b) => a + b, 0) || 1;
+  const cols = weights.map(w => {
+    const pct = Math.max(10, Math.round((w / total) * 100 / 5) * 5);
+    return `<col width="${pct}%">`;
+  }).join('');
+  return `<colgroup>${cols}</colgroup>`;
+}
+
 function parseMarkdownTables(text, tableBlocks) {
   const tableRegex = /((?:^[ \t]*\|.+?\|[ \t]*\r?\n)+(?:^[ \t]*\|[\s\-:|]+?\|[ \t]*\r?\n)(?:^[ \t]*\|.+?\|[ \t]*(?:\r?\n|$))+)/gm;
 
@@ -180,11 +210,11 @@ function parseMarkdownTables(text, tableBlocks) {
       s = s.replace(/`([^`]+)`/g, '<code class="code-pill">$1</code>');
       s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
       s = s.replace(/(?<!\*)\*([^\*\n]+)\*(?!\*)/g, '<em>$1</em>');
-      s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" class="chat-link" data-url="$2">$1</a>');
+      s = replaceMarkdownLinks(s);
       return s;
     };
 
-    let html = '<div class="table-container"><table class="chat-table"><thead><tr>';
+    let html = '<div class="table-container"><table class="chat-table">' + tableColgroupHtml(headerCols, rowsData) + '<thead><tr>';
     for (let c = 0; c < headerCols.length; c++) {
       const align = alignments[c] || 'left';
       html += `<th style="text-align:${align};">${formatCell(headerCols[c])}</th>`;
@@ -262,7 +292,7 @@ function renderMarkdown(rawText) {
   text = text.replace(/^(?:---|[*]{3}|_{3})\s*$/gim, '<hr class="chat-divider" />');
 
   // 8. Links & pills
-  text = text.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" class="chat-link" data-url="$2">$1</a>');
+  text = replaceMarkdownLinks(text);
   text = text.replace(/`([^`]+)`/g, '<code class="code-pill">$1</code>');
 
   // 9. Bullet lists

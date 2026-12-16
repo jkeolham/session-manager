@@ -111,7 +111,20 @@
       renderer: {
         table(token) {
           const html = defaultTable.call(this, token);
-          return `<div class="table-container">${html}</div>`;
+          // agy v1.5.32: 헤더·완성 행 기준 열 너비를 5% 단위로 양자화해
+          // 스트리밍 토큰 도착 시 표가 가로로 흔들리는 것을 완화한다.
+          const header = Array.isArray(token.header) ? token.header : [];
+          const rows = Array.isArray(token.rows) ? token.rows : [];
+          if (header.length === 0) return `<div class="table-container">${html}</div>`;
+          const weights = header.map((cell, i) => {
+            let maxLen = String(cell?.text || '').length;
+            for (const row of rows) maxLen = Math.max(maxLen, String(row?.[i]?.text || '').length);
+            return Math.min(40, Math.max(4, maxLen));
+          });
+          const total = weights.reduce((a, b) => a + b, 0) || 1;
+          const colgroup = '<colgroup>' + weights.map(w =>
+            `<col width="${Math.max(10, Math.round((w / total) * 100 / 5) * 5)}%">`).join('') + '</colgroup>';
+          return `<div class="table-container">${html.replace(/<table([^>]*)>/, `<table$1>${colgroup}`)}</div>`;
         },
         code(token) {
           const lang = token.lang ? token.lang.trim() : 'code';
@@ -268,7 +281,15 @@
     parsed = parsed.replace(/`([^`\n]+)`/g, (m, c) => `<code>${escapeHtml(c)}</code>`);
     parsed = parsed.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
     parsed = parsed.replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
-    parsed = parsed.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '<a class="markdown-link" href="$2" target="_blank" rel="noopener">$1</a>');
+    // agy v1.5.32: CommonMark title이 목적지에 섞이지 않게 분리 (marked 경로는 token.title 기존 처리)
+    parsed = parsed.replace(/\[((?:\\.|[^\]\\])+)\]\(\s*(?:<([^>\n]+)>|((?:\\.|[^()\s]|\([^()\s]*\))+))(?:\s+(?:"([^"\n]*)"|'([^'\n]*)'|\(([^)\n]*)\)))?\s*\)/g,
+      (m, label, angleHref, bareHref, dqTitle, sqTitle, parenTitle) => {
+        const href = (angleHref || bareHref || '').replace(/\\([()\[\]])/g, '$1');
+        const title = dqTitle || sqTitle || parenTitle || '';
+        const cleanLabel = label.replace(/\\([\[\]])/g, '$1');
+        const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
+        return `<a class="markdown-link" href="${escapeHtml(href)}"${titleAttr} target="_blank" rel="noopener">${escapeHtml(cleanLabel)}</a>`;
+      });
     parsed = parsed.replace(/^\s*[-*]\s+(.+)$/gm, '<li>$1</li>');
     parsed = parsed.replace(/(<li>.*<\/li>)/s, '<ul>$1</ul>');
 
@@ -636,7 +657,11 @@
       html = `<div class="empty-state"><p>일치하는 세션이 없습니다.</p></div>`;
     }
 
+    // agy v1.5.32: 목록이 줄어들며 다시 그려져도 스크롤 위치를 유효 범위로 클램프해 유지
+    const prevListScrollTop = sessionListEl.scrollTop;
     sessionListEl.innerHTML = html;
+    const maxListScrollTop = Math.max(0, sessionListEl.scrollHeight - sessionListEl.clientHeight);
+    sessionListEl.scrollTop = Math.min(prevListScrollTop, maxListScrollTop);
 
     // Attach click listeners
     sessionListEl.querySelectorAll('.session-more-btn').forEach(btn => {
@@ -1509,12 +1534,22 @@
     } else if (name === 'search_web' || name === 'web_search') {
       type = 'Search';
       target = args.query || target || 'web';
+    } else if (name === 'send_message') {
+      // agy v1.5.32: 서브에이전트 수신자의 원시 UUID를 요약에 노출하지 않음
+      type = 'Message';
+      const recipient = args.recipient || args.Recipient || args.to || args.target || '';
+      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(recipient));
+      target = recipient && !isUuid ? String(recipient) : 'subagent';
     } else {
       type = name;
       if (!target && Object.keys(args).length > 0) {
         target = Object.values(args)[0];
         if (typeof target !== 'string') target = JSON.stringify(target);
       }
+    }
+    // agy v1.5.32: 요약 문자열에 섞인 원시 UUID도 마스킹
+    if (typeof target === 'string') {
+      target = target.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, 'subagent');
     }
     return { type, target, raw: tc };
   }
@@ -2589,6 +2624,57 @@
       });
     }
 
+    // agy v1.5.32: 이미지 첨부 압축 상한 2000px·3.75MiB raw.
+    // 예산 내 PNG는 재인코딩을 생략하고, 초과 시 JPEG로 변환해 파일명·MIME을 갱신한다.
+    const MAX_IMAGE_DIMENSION = 2000;
+    const MAX_IMAGE_RAW_BYTES = 3.75 * 1024 * 1024;
+    async function prepareImageAttachment(file) {
+      if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type || '')) return null;
+      let bitmap = null;
+      let objectUrl = '';
+      try {
+        if (typeof createImageBitmap === 'function') {
+          bitmap = await createImageBitmap(file);
+        } else {
+          objectUrl = URL.createObjectURL(file);
+          bitmap = await new Promise((resolve, reject) => {
+            const img = new Image();
+            img.onload = () => resolve(img);
+            img.onerror = reject;
+            img.src = objectUrl;
+          });
+        }
+        const width = bitmap.width || bitmap.naturalWidth || 0;
+        const height = bitmap.height || bitmap.naturalHeight || 0;
+        if (!width || !height) return null;
+        if (Math.max(width, height) <= MAX_IMAGE_DIMENSION && file.size <= MAX_IMAGE_RAW_BYTES) {
+          return null; // 예산 내 원본 유지 (PNG 재인코딩 생략)
+        }
+        const scale = Math.min(1, MAX_IMAGE_DIMENSION / Math.max(width, height));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(width * scale));
+        canvas.height = Math.max(1, Math.round(height * scale));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return null;
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.85));
+        if (!blob) return null;
+        return {
+          name: (file.name || 'image').replace(/\.[^.]+$/, '') + '.jpg',
+          size: blob.size,
+          type: 'image/jpeg',
+          dataUrl: await readFileAsDataURL(blob)
+        };
+      } catch (_) {
+        return null;
+      } finally {
+        if (bitmap && typeof bitmap.close === 'function') bitmap.close();
+        if (objectUrl) URL.revokeObjectURL(objectUrl);
+      }
+    }
+
     filePicker.addEventListener('change', async (e) => {
       const files = Array.from(e.target.files || []);
       if (files.length === 0) return;
@@ -2600,7 +2686,8 @@
           showToast(`빈 파일은 첨부할 수 없습니다: ${f.name}`);
           continue;
         }
-        if (!isAudioClip && f.size > MAX_ATTACHMENT_BYTES) {
+        const isCompressibleImage = ['image/png', 'image/jpeg', 'image/webp'].includes(f.type || '');
+        if (!isAudioClip && !isCompressibleImage && f.size > MAX_ATTACHMENT_BYTES) {
           showToast(`첨부 파일 크기가 8 MiB 제한을 초과했습니다: ${f.name}`);
           continue;
         }
@@ -2616,13 +2703,18 @@
           showToast(`모델에 따라 이미지 대신 설명 플레이스홀더로 대체될 수 있습니다: ${f.name}`);
         }
         try {
-          const dataUrl = await readFileAsDataURL(f);
-          pendingAttachments.push({
+          const prepared = await prepareImageAttachment(f);
+          const attachment = prepared || {
             name: f.name,
             size: f.size,
             type: f.type,
-            dataUrl
-          });
+            dataUrl: await readFileAsDataURL(f)
+          };
+          if (!isAudioClip && attachment.size > MAX_ATTACHMENT_BYTES) {
+            showToast(`첨부 파일 크기가 8 MiB 제한을 초과했습니다: ${f.name}`);
+            continue;
+          }
+          pendingAttachments.push(attachment);
         } catch (err) {
           console.error('Failed to read file:', f.name, err);
         }

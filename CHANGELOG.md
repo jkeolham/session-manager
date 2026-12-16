@@ -1,5 +1,18 @@
 # Session Manager Changelog
 
+## [v1.3.84] - 2026-12-17
+### 🔄 기준 agy 버전: v1.5.32 (UI/대시보드 관련 22건 점검·반영)
+- **이미지 첨부 압축 2000px·3.75MiB** (`public/mobile.js`): 예산 내 PNG는 재인코딩 생략, 초과 시 2000px로 축소해 JPEG로 변환하고 파일명·MIME(`image/jpeg`) 갱신
+- **마크다운 링크 title** (`media/chat.js`, `public/mobile.js` 폴백 파서): CommonMark title이 목적지에 섞이지 않음, 꺾쇠 목적지·균형 괄호·이스케이프 대괄호 처리 (marked 경로는 기존 token.title 유지)
+- **스트리밍 표 열 너비 안정화** (`public/mobile.js`, `media/chat.js`): 헤더·완성 행 기준 열 너비를 5% 단위로 양자화한 colgroup 적용해 토큰 도착 시 가로 흔들림 완화
+- **서브에이전트 UUID 숨김** (`public/mobile.js`): `send_message` 요약의 원시 UUID 수신자를 숨기고 도구 요약 내 UUID도 마스킹
+- **업로드 미디어 검증** (`server.mjs`): 빈·깨진 base64와 확장자-MIME 불일치 이미지 거부, `image/jpg`를 `image/jpeg`로 정규화
+- **RPC 입력 검증** (`server.mjs`): transcript/stream/send/rename의 cid·session·제목에 NUL·제어문자 포함 시 400
+- **명령 출력 버퍼링** (`server.mjs`): 무료 LLM 서브프로세스 stdout/stderr를 청크 버퍼로 모아 종료 시 1회 디코딩하고 해제
+- **쿼터 분류** (`server.mjs`): `third-party quota reached`를 일시 레이트리밋이 아닌 하드 쿼터 소진으로 명시 분류
+- **세션 목록 스크롤 보존** (`public/mobile.js`): 목록이 줄어들며 다시 그려져도 스크롤 위치를 유효 범위로 클램프해 유지
+- 나머지 항목(WebRTC grace·SDP, `/btw`, `--prompt-interactive`, 마우스 드래그, bracketed paste 배너, `/swarm`, remote-control 정책 문구, 기업 쿼터 엔드포인트, JSON 스키마 정규화, 권한 와일드카드, 아티팩트 카드, 쿼터 시 Send 비활성 등)은 세션 매니저에 해당 표면이 없거나 이미 올바른 동작이라 미적용
+
 ## [v1.3.83] - 2026-12-16
 ### 🔄 기준 agy 버전: v1.5.31 (UI/대시보드 관련 18건 점검·반영)
 - **`/usage` 새로고침 실패 시 기존 표시 유지 + 15초 타임아웃** (`public/mobile.js`): 일시적 조회 실패로 로딩 화면에 갇히거나 기존 할당량이 사라지지 않음

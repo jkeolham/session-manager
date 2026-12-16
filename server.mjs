@@ -131,6 +131,12 @@ const ALLOWED_UPLOAD_EXTS = new Set([
   '.py', '.js', '.ts', '.mjs', '.sh', '.csv'
 ]);
 
+// agy v1.5.32: RPC 입력 검증. cid/session/제목에 NUL·제어문자가 섞이면 거부한다.
+// (브랜치명·커스터마이제이션 파일명 입력 표면은 세션 매니저에 없음)
+export function hasControlChars(value) {
+  return typeof value === 'string' && /[\u0000-\u001f\u007f]/.test(value);
+}
+
 const HOME_DIR = process.env.HOME || '/home/ttolmany';
 
 const MIME_TYPES = {
@@ -501,7 +507,7 @@ export function stripFreeLlmDirective(text) {
 // are recorded separately so history/dashboard can tell them apart.
 // free-models-per-day is OpenRouter's daily free-model cap and wins over
 // the "Rate limit exceeded:" prefix it usually arrives with.
-const FREE_LLM_QUOTA_RE = /(?:free[-_ ]models?[-_ ]per[-_ ]day|free model requests per day|daily\s+(?:quota|limit|usage)[^\n]{0,60}(?:exceed|exhaust|reach)|(?:quota|usage limit|daily limit)[^\n]{0,40}(?:exceeded|exhausted|reached)|exceeded[^\n]{0,40}(?:quota|daily limit|usage limit)|insufficient[ _-]?quota|quota[ _-]?(?:exceeded|exhausted)|RESOURCE_EXHAUSTED|Individual quota reached|exhausted your capacity|quota will reset|쿼터[^\n]{0,30}(?:소진|초과|도달)|(?:일일\s*)?사용량 한도[^\n]{0,20}(?:도달|초과)|일일 한도[^\n]{0,20}(?:도달|초과|소진))/i;
+const FREE_LLM_QUOTA_RE = /(?:third[- ]party quota (?:reached|exceeded|exhausted)|free[-_ ]models?[-_ ]per[-_ ]day|free model requests per day|daily\s+(?:quota|limit|usage)[^\n]{0,60}(?:exceed|exhaust|reach)|(?:quota|usage limit|daily limit)[^\n]{0,40}(?:exceeded|exhausted|reached)|exceeded[^\n]{0,40}(?:quota|daily limit|usage limit)|insufficient[ _-]?quota|quota[ _-]?(?:exceeded|exhausted)|RESOURCE_EXHAUSTED|Individual quota reached|exhausted your capacity|quota will reset|쿼터[^\n]{0,30}(?:소진|초과|도달)|(?:일일\s*)?사용량 한도[^\n]{0,20}(?:도달|초과)|일일 한도[^\n]{0,20}(?:도달|초과|소진))/i;
 const FREE_LLM_RATE_LIMIT_RE = /(?:rate[ _-]?limit(?:ed|s)?[^\n]{0,40}(?:exceeded|reached)|rate_limited|RateLimitError|too many requests|\b429\b[^\n]{0,80}(?:quota|rate|limit|exceed|exhaust|too many)|(?:http|status|code)[:\s"']*429\b|"code"\s*:\s*429\b)/i;
 const FREE_LLM_AUTH_RE = /(?:invalid api key|api key\s+(?:is\s+)?(?:invalid|missing|not valid)|unauthorized|authentication\s+(?:failed|error)|인증[^\n]{0,20}(?:실패|오류|만료)|자격 증명[^\n]{0,20}(?:실패|오류))/i;
 
@@ -645,9 +651,11 @@ export function runFreeSubprocess({ bin, args = [], cwd, env, input = null, time
       resolve({ code: null, stdout: '', stderr: '', timedOut: false, spawnError: true });
       return;
     }
-    let stdout = '';
-    let stderr = '';
+    // agy v1.5.32: 청크마다 문자열로 복사하지 않고 버퍼로 모아 종료 시 1회 디코딩
+    const stdoutChunks = [];
+    const stderrChunks = [];
     let stdoutBytes = 0;
+    let stderrBytes = 0;
     let timedOut = false;
     let outputTooLarge = false;
     let settled = false;
@@ -655,7 +663,11 @@ export function runFreeSubprocess({ bin, args = [], cwd, env, input = null, time
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve(result);
+      const stdout = Buffer.concat(stdoutChunks).toString('utf-8');
+      const stderr = Buffer.concat(stderrChunks).toString('utf-8');
+      stdoutChunks.length = 0;
+      stderrChunks.length = 0;
+      resolve({ ...result, stdout, stderr });
     };
     const killTree = () => {
       try { process.kill(-child.pid, 'SIGKILL'); } catch (e) {
@@ -673,13 +685,17 @@ export function runFreeSubprocess({ bin, args = [], cwd, env, input = null, time
         killTree();
         return;
       }
-      stdout += chunk.toString('utf-8');
+      stdoutChunks.push(chunk);
     });
     child.stderr.on('data', (chunk) => {
-      if (stderr.length < maxStderrBytes) stderr += chunk.toString('utf-8').slice(0, maxStderrBytes - stderr.length);
+      if (stderrBytes < maxStderrBytes) {
+        const keep = chunk.subarray(0, maxStderrBytes - stderrBytes);
+        stderrChunks.push(keep);
+        stderrBytes += keep.length;
+      }
     });
-    child.on('error', () => finish({ code: null, stdout, stderr, timedOut, spawnError: true, outputTooLarge }));
-    child.on('close', (code) => finish({ code, stdout, stderr, timedOut, spawnError: false, outputTooLarge }));
+    child.on('error', () => finish({ code: null, timedOut, spawnError: true, outputTooLarge }));
+    child.on('close', (code) => finish({ code, timedOut, spawnError: false, outputTooLarge }));
     try {
       if (input !== null && input !== undefined) child.stdin.write(String(input));
       child.stdin.end();
@@ -2252,6 +2268,10 @@ export function createServer(options = {}) {
           sendError(res, 400, 'Missing cid or session parameter');
           return;
         }
+        if (hasControlChars(cid) || hasControlChars(session)) {
+          sendError(res, 400, 'Invalid cid or session parameter');
+          return;
+        }
 
         const rawId = cid || (session && (session.startsWith('rc_') || session.startsWith('agy_'))
           ? session.replace(/^(rc_|agy_)/, '')
@@ -2351,6 +2371,11 @@ export function createServer(options = {}) {
       if (req.method === 'GET' && pathname === '/api/stream') {
         const cid = urlObj.searchParams.get('cid');
         const session = urlObj.searchParams.get('session');
+
+        if (hasControlChars(cid) || hasControlChars(session)) {
+          sendError(res, 400, 'Invalid cid or session parameter');
+          return;
+        }
 
         res.writeHead(200, {
           'Content-Type': 'text/event-stream',
@@ -2528,12 +2553,33 @@ export function createServer(options = {}) {
               const safeName = `${Date.now()}_${base}${ext}`;
               const destPath = path.join(uploadsDir, safeName);
 
-              let base64 = f.data || '';
+              let base64 = typeof f.data === 'string' ? f.data : '';
+              let declaredType = typeof f.type === 'string' ? f.type.split(';')[0].trim().toLowerCase() : '';
+              if (declaredType === 'image/jpg') declaredType = 'image/jpeg';
               if (base64.includes(';base64,')) {
+                const dataUrlMime = base64.startsWith('data:')
+                  ? base64.slice(5, base64.indexOf(';base64,')).trim().toLowerCase() : '';
+                if (!declaredType && dataUrlMime) declaredType = dataUrlMime === 'image/jpg' ? 'image/jpeg' : dataUrlMime;
                 base64 = base64.split(';base64,')[1];
+              }
+              base64 = base64.replace(/\s+/g, '');
+              // 빈·깨진 base64는 디코딩 결과가 비거나 길이가 맞지 않으므로 사전 거부
+              if (!base64 || !/^[A-Za-z0-9+/]+={0,2}$/.test(base64) || base64.length % 4 === 1) {
+                sendError(res, 400, `File '${origName}' has empty or malformed data`);
+                return;
+              }
+              // 이미지 확장자와 선언 MIME이 명확히 어긋나면 거부 (MIME 미선언은 허용)
+              const extMime = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' }[ext];
+              if (extMime && declaredType && declaredType !== extMime) {
+                sendError(res, 400, `File '${origName}' type '${declaredType}' does not match extension '${ext}'`);
+                return;
               }
 
               const buffer = Buffer.from(base64, 'base64');
+              if (buffer.length === 0) {
+                sendError(res, 400, `File '${origName}' has empty or malformed data`);
+                return;
+              }
               fs.writeFileSync(destPath, buffer);
 
               savedFiles.push({
@@ -2543,7 +2589,7 @@ export function createServer(options = {}) {
                 path: destPath,
                 url: `/uploads/${safeName}`,
                 size: buffer.length,
-                type: f.type || 'application/octet-stream'
+                type: declaredType || extMime || 'application/octet-stream'
               });
             }
 
@@ -2574,6 +2620,10 @@ export function createServer(options = {}) {
 
             if (!targetSession && !data.cid) {
               sendError(res, 400, 'Missing target session or cid');
+              return;
+            }
+            if (hasControlChars(data.cid) || hasControlChars(data.session)) {
+              sendError(res, 400, 'Invalid cid or session parameter');
               return;
             }
             if (!text && attachments.length === 0) {
@@ -2950,6 +3000,10 @@ export function createServer(options = {}) {
 
             if (!newTitle) {
               sendError(res, 400, 'Title cannot be empty');
+              return;
+            }
+            if (hasControlChars(cid) || hasControlChars(session) || hasControlChars(newTitle)) {
+              sendError(res, 400, 'Invalid rename parameter');
               return;
             }
             if (newTitle.length > 120) {

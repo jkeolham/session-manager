@@ -331,6 +331,9 @@ test('classification and failure-phrase detection', () => {
   assert.strictEqual(freeLlmFailureReason('429 Too Many Requests: rate limit exceeded'), 'rate_limited');
   assert.strictEqual(freeLlmFailureReason('Rate limit exceeded: free-models-per-day'), 'quota_exceeded');
   assert.strictEqual(freeLlmFailureReason('Daily limit exceeded for free models'), 'quota_exceeded');
+  // agy v1.5.32: third-party quota is hard exhaustion, not a transient rate limit
+  assert.strictEqual(freeLlmFailureReason('third-party quota reached'), 'quota_exceeded');
+  assert.strictEqual(freeLlmProcessFailureReason('Rate limit: third-party quota reached'), 'quota_exceeded');
   assert.strictEqual(freeLlmProcessFailureReason(''), null);
   // Quota notice on stdout with empty stderr must not become empty_response.
   assert.strictEqual(reasonFromProcessResult({ code: 1, stdout: 'Rate limit exceeded: free-models-per-day', stderr: '' }), 'quota_exceeded');

@@ -148,7 +148,26 @@ async function runAuditRegressionTests() {
       }
     }
 
-    console.log('\n🎉 ALL 12 AUDIT SECURITY REGRESSION TESTS PASSED!');
+    // 13. agy v1.5.32: upload media validation (empty/malformed, MIME mismatch, image/jpg normalize)
+    const upload = (files) => fetch(`http://127.0.0.1:${PORT}/api/upload`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Origin': `http://127.0.0.1:${PORT}` },
+      body: JSON.stringify({ files })
+    });
+    assert.strictEqual((await upload([{ name: 'empty.png', type: 'image/png', data: '' }])).status, 400, 'empty upload must return 400');
+    assert.strictEqual((await upload([{ name: 'bad.png', type: 'image/png', data: '!!!not-base64!!!' }])).status, 400, 'malformed base64 upload must return 400');
+    assert.strictEqual((await upload([{ name: 'mismatch.png', type: 'image/jpeg', data: '/9j/4AAQ' }])).status, 400, 'MIME/extension mismatch must return 400');
+    const jpgRes = await upload([{ name: 'photo.jpg', type: 'image/jpg', data: '/9j/4AAQ' }]);
+    assert.strictEqual(jpgRes.status, 200, 'image/jpg upload must return 200');
+    assert.strictEqual((await jpgRes.json()).files[0].type, 'image/jpeg', 'image/jpg must normalize to image/jpeg');
+    console.log('✅ Upload Media Validation test passed: empty/malformed/mismatch rejected, image/jpg normalized');
+
+    // 14. agy v1.5.32: RPC input validation (NUL/control chars in cid)
+    const nulRes = await fetch(`http://127.0.0.1:${PORT}/api/transcript?cid=%00abc`);
+    assert.strictEqual(nulRes.status, 400, 'NUL in cid must return 400');
+    console.log('✅ RPC Validation test passed: control chars in cid returned 400');
+
+    console.log('\n🎉 ALL 14 AUDIT SECURITY REGRESSION TESTS PASSED!');
   } finally {
     server.close();
   }

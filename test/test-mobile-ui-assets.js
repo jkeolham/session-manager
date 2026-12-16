@@ -263,6 +263,20 @@ function run() {
   assert(js.includes('probeVideoDurationSeconds') && js.includes('빈 파일은 첨부할 수 없습니다'), 'mobile.js should block empty files and zero-duration videos');
   assert(css.includes('overflow-wrap: anywhere'), 'mobile.css should not truncate long ask_question choices');
 
+  // agy v1.5.32 sync (v1.3.84)
+  assert(js.includes('MAX_IMAGE_DIMENSION = 2000') && js.includes('3.75 * 1024 * 1024'), 'mobile.js should cap image attachments at 2000px / 3.75MiB');
+  assert(js.includes('prepareImageAttachment') && js.includes("'image/jpeg'"), 'mobile.js should transcode oversized images to JPEG with refreshed MIME');
+  assert(js.includes('colgroup') && js.includes('Math.round((w / total) * 100 / 5) * 5'), 'mobile.js should bucket table column widths to reduce streaming jitter');
+  assert(js.includes("name === 'send_message'") && js.includes('subagent'), 'mobile.js should hide raw subagent UUIDs in tool summaries');
+  assert(js.includes('prevListScrollTop') && js.includes('maxListScrollTop'), 'mobile.js should clamp session list scroll on shrink re-render');
+  const { renderMarkdown } = require('../media/chat');
+  const linkHtml = renderMarkdown('[a](https://x.test/p "제목") [b](<https://x.test/a b> \'t2\') [c](https://x.test/f(1))');
+  assert(linkHtml.includes('href="https://x.test/p"') && linkHtml.includes('title="제목"'), 'chat.js should split CommonMark link titles from destinations');
+  assert(linkHtml.includes('href="https://x.test/a b"') && linkHtml.includes('title="t2"'), 'chat.js should handle angle-bracket destinations with titles');
+  assert(linkHtml.includes('href="https://x.test/f(1)"'), 'chat.js should handle balanced parentheses in destinations');
+  const tableHtml = renderMarkdown('| a | 긴설명열 |\n|---|---|\n| 1 | 설명입니다 설명입니다 |');
+  assert(tableHtml.includes('<colgroup>'), 'chat.js tables should carry bucketed colgroup widths');
+
   console.log('✅ test-mobile-ui-assets passed!');
 }
 
