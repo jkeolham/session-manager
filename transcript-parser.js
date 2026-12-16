@@ -18,6 +18,52 @@ function capInlineText(str, maxBytes = MAX_INLINE_DISPLAY_BYTES) {
   return buf.slice(0, end).toString('utf8') + '\n... [64 KiB 표시 상한으로 일부 생략됨]';
 }
 
+function extractFreeLlmInfo(toolCalls, subsequentItems, obj) {
+  if (obj && (obj.usedFreeLlm || obj.isFreeLlm || obj.freeLlmProvider)) {
+    return { usedFreeLlm: true, provider: obj.freeLlmProvider || null };
+  }
+
+  let detected = false;
+  let provider = null;
+
+  if (Array.isArray(toolCalls)) {
+    for (const tc of toolCalls) {
+      if (!tc || tc.name !== 'run_command') continue;
+      const rawCmd = cleanString(tc.args && tc.args.CommandLine);
+      if (!rawCmd) continue;
+      // Exclude read-only search/inspect/test commands to avoid false positives when editing llm_fallback.py
+      if (/^(grep|rg|ls|cat|head|tail|sed|awk|diff|git)\b/i.test(rawCmd)) continue;
+      if (/\b(unittest|pytest|py_compile|test_llm_fallback)\b/i.test(rawCmd)) continue;
+
+      const runsFallbackScript = /\bllm_fallback\.py\b/.test(rawCmd) &&
+        !(/\b(grep|rg|cat|head|tail|ls|sed|awk|git)\b[^|;&]*\bllm_fallback\.py\b/i.test(rawCmd));
+      const callsGenerateText = /llm_fallback\.generate_text\s*\(|from\s+llm_fallback\s+import\s+generate_text/.test(rawCmd);
+
+      if (runsFallbackScript || callsGenerateText) {
+        detected = true;
+        break;
+      }
+    }
+  }
+
+  if (Array.isArray(subsequentItems)) {
+    for (const item of subsequentItems) {
+      if (!item || item.type === 'USER_INPUT' || item.type === 'PLANNER_RESPONSE') break;
+      if (item.type === 'GENERIC' && item.content) {
+        const text = String(item.content);
+        const jsonMatch = text.match(/"ok"\s*:\s*true\s*,\s*"provider"\s*:\s*"([a-z0-9_.-]+)"/i);
+        if (jsonMatch) {
+          detected = true;
+          provider = jsonMatch[1].toLowerCase();
+          break;
+        }
+      }
+    }
+  }
+
+  return detected ? { usedFreeLlm: true, provider } : null;
+}
+
 function capToolArgs(args) {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return args;
   const out = {};
@@ -243,6 +289,7 @@ function parseTranscriptString(rawText, limit = 50, beforeIndex = null) {
         // Extract interactive question data if present
         const subsequentItems = items.slice(i + 1);
         const questionData = extractQuestionData(toolCalls, subsequentItems);
+        const freeLlmInfo = extractFreeLlmInfo(toolCalls, subsequentItems, obj);
 
         // Skip completely empty turns (unless it has questionData)
         if (!content.trim() && !thinking && toolCalls.length === 0 && !questionData) {
@@ -260,6 +307,12 @@ function parseTranscriptString(rawText, limit = 50, beforeIndex = null) {
 
         if (questionData) {
           turnObj.questionData = questionData;
+        }
+        if (freeLlmInfo && freeLlmInfo.usedFreeLlm) {
+          turnObj.usedFreeLlm = true;
+          if (freeLlmInfo.provider) {
+            turnObj.freeLlmProvider = freeLlmInfo.provider;
+          }
         }
 
         allTurns.push(turnObj);
