@@ -300,6 +300,99 @@
     `;
   }
 
+
+  function formatDurationMs(ms) {
+    const v = Number(ms || 0);
+    if (!v) return '0s';
+    if (v < 1000) return `${Math.round(v)}ms`;
+    return `${(v / 1000).toFixed(1)}s`;
+  }
+
+  function renderFreeLlmRoutingHtml(routing) {
+    const r = routing || {};
+    const total = Number(r.total || 0);
+    const rangeLabel = escapeHtml(r.range || currentRange);
+    if (!total) {
+      return `
+        <div class="dash-card dash-routing-card">
+          <div class="dash-card-header">
+            <div class="dash-card-title">🧭 무료 LLM 실행 경로 <span class="dash-badge dash-badge-muted">${rangeLabel}</span></div>
+          </div>
+          <div class="dash-routing-empty">데이터 없음</div>
+        </div>
+      `;
+    }
+    const bucketRows = (obj, labelFn) => Object.entries(obj || {})
+      .sort((a, b) => Number((b[1] || {}).total ?? (b[1] || {}).attempts ?? 0) - Number((a[1] || {}).total ?? (a[1] || {}).attempts ?? 0))
+      .map(([name, v]) => `
+        <div class="dash-routing-bucket">
+          <span class="dash-routing-bucket-name" title="${escapeHtml(name)}">${escapeHtml(labelFn ? labelFn(name, v) : name)}</span>
+          <strong>${Number(v.total ?? v.attempts ?? 0)}건</strong>
+          <span>성공 ${Number(v.success || 0)} · 실패/폴백 ${Number(v.fallback ?? v.failure ?? 0)}${v.fallbackRatePct != null ? ` (${Number(v.fallbackRatePct).toFixed(1)}%)` : ''}</span>
+          <span>평균 ${formatDurationMs(v.avgDurationMs)}</span>
+        </div>
+      `).join('') || '<div class="dash-routing-empty">데이터 없음</div>';
+
+    const reasonText = Object.entries(r.byFallbackReason || {})
+      .map(([k, v]) => `${k} ${v}건`).join(' · ') || '-';
+    const cf = r.changedFiles || {};
+    const recentRows = (Array.isArray(r.recent) ? r.recent : []).slice(0, 20).map((item) => {
+      const attempts = (Array.isArray(item.attempts) ? item.attempts : []).map((a) =>
+        `${a.engine || '-'}${a.approvalMode ? `/${a.approvalMode}` : ''} ${a.ok ? '성공' : `실패(${a.reason || '-'})`} ${formatDurationMs(a.durationMs)}`
+      ).join(' → ') || '-';
+      const icf = item.changedFiles || {};
+      const cfNames = [...(icf.created || []), ...(icf.modified || []), ...(icf.deleted || [])];
+      const cfText = `+${Number(icf.createdCount || 0)} ~${Number(icf.modifiedCount || 0)} -${Number(icf.deletedCount || 0)}`;
+      const statusBadge = item.fallback
+        ? `<span class="dash-badge dash-badge-warn">폴백${item.fallbackReason ? ` · ${escapeHtml(item.fallbackReason)}` : ''}</span>`
+        : '<span class="dash-badge dash-badge-ok">성공</span>';
+      return `
+        <tr>
+          <td>${escapeHtml(formatTimeKst(item.timestamp))}</td>
+          <td><span class="dash-badge dash-badge-info">${escapeHtml(item.classification || '-')}</span></td>
+          <td>${statusBadge}</td>
+          <td class="dash-routing-attempts" title="${escapeHtml(attempts)}">${escapeHtml(attempts)}</td>
+          <td>${escapeHtml(item.approvalMode || '-')}</td>
+          <td>${formatDurationMs(item.durationMs)}</td>
+          <td class="dash-routing-files" title="${escapeHtml(cfNames.join(', '))}">${escapeHtml(cfText)}${cfNames.length ? `<div class="dash-routing-files-names">${escapeHtml(cfNames.slice(0, 3).join(', '))}${cfNames.length > 3 ? ' 외' : ''}</div>` : ''}</td>
+        </tr>
+      `;
+    }).join('');
+
+    return `
+      <div class="dash-card dash-routing-card">
+        <div class="dash-card-header">
+          <div class="dash-card-title">🧭 무료 LLM 실행 경로 <span class="dash-badge dash-badge-info">${rangeLabel}</span></div>
+          <span style="font-size:11.5px;color:var(--text-secondary);">폴백 사유: ${escapeHtml(reasonText)}</span>
+        </div>
+        <div class="dash-routing-summary">
+          <div class="dash-subcard"><div class="dash-metric-row"><span>전체</span><strong>${total}건</strong></div>
+            <div class="dash-metric-row"><span>성공 / 폴백</span><strong>${Number(r.success || 0)} / ${Number(r.fallback || 0)}</strong></div></div>
+          <div class="dash-subcard"><div class="dash-metric-row"><span>폴백률</span><strong>${Number(r.fallbackRatePct || 0).toFixed(1)}%</strong></div>
+            <div class="dash-progress-bar"><div class="dash-progress-fill dash-fill-${Number(r.fallbackRatePct || 0) >= 50 ? 'err' : (Number(r.fallbackRatePct || 0) > 0 ? 'warn' : 'ok')}" style="width:${Math.min(100, Math.max(0, Number(r.fallbackRatePct || 0)))}%"></div></div></div>
+          <div class="dash-subcard"><div class="dash-metric-row"><span>평균 소요</span><strong>${formatDurationMs(r.avgDurationMs)}</strong></div>
+            <div class="dash-metric-row"><span>최대 소요</span><strong>${formatDurationMs(r.maxDurationMs)}</strong></div></div>
+          <div class="dash-subcard"><div class="dash-metric-row"><span>변경 파일</span><strong>+${Number(cf.created || 0)} ~${Number(cf.modified || 0)} -${Number(cf.deleted || 0)}</strong></div>
+            <div class="dash-metric-row"><span>최근 표시</span><strong>${Math.min(20, (r.recent || []).length)}건</strong></div></div>
+        </div>
+        <div class="dash-routing-buckets">
+          <div><div class="dash-routing-bucket-title">분류별</div>${bucketRows(r.byClassification)}</div>
+          <div><div class="dash-routing-bucket-title">엔진별 시도</div>${bucketRows(r.byEngine, (name, v) => {
+            const models = Object.keys(v.models || {});
+            return models.length ? `${name} (${models.join(', ')})` : name;
+          })}</div>
+          <div><div class="dash-routing-bucket-title">approvalMode별 시도</div>${bucketRows(r.byApprovalMode)}</div>
+        </div>
+        <div class="dash-table-wrap dash-routing-table-wrap">
+          <table class="dash-table dash-routing-table">
+            <thead><tr><th>시각</th><th>분류</th><th>결과</th><th>엔진 시도</th><th>approvalMode</th><th>소요</th><th>변경 파일</th></tr></thead>
+            <tbody>${recentRows || '<tr><td colspan="7" class="dash-routing-empty">데이터 없음</td></tr>'}</tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  }
+
   function getFilteredSessions(sessions) {
     let list = Array.isArray(sessions) ? sessions.slice() : [];
     if (sessionFilter !== 'all') {
@@ -401,6 +494,7 @@
       <div id="dash-kpi-slot" class="dash-kpi-grid"></div>
       <div id="dash-charts-slot" class="dash-grid-2"></div>
       <div id="dash-freellm-slot"></div>
+      <div id="dash-freellm-routing-slot"></div>
 
       <div class="dash-card">
         <div class="dash-card-header">
@@ -626,6 +720,11 @@
     const freeSlot = document.getElementById('dash-freellm-slot');
     if (freeSlot) {
       freeSlot.innerHTML = renderFreeLlmHtml(integ.freeLlm, integ.quotas, integ.paidWeeklyBreakdown);
+    }
+
+    const routingSlot = document.getElementById('dash-freellm-routing-slot');
+    if (routingSlot) {
+      routingSlot.innerHTML = renderFreeLlmRoutingHtml(data.freeLlmRouting);
     }
 
     updateSessionsTableOnly(data.sessions);

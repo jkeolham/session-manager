@@ -1,5 +1,9 @@
 # Session Manager Changelog
 
+## [v1.3.81] - 2026-12-16
+### 🧭 대시보드 무료 LLM 실행 경로 패널 추가 (`telemetry_collector.py`, `public/dashboard.js`, `public/dashboard.css`)
+- `data/free_llm_history.jsonl`을 구간(1h/6h/24h)별로 집계해 `/api/dashboard` 응답 `freeLlmRouting` 키로 제공(분류·엔진·approvalMode·폴백률·소요시간·변경 파일 메타·최근 20건, 요청/응답 원문 미노출)
+
 ## [v1.3.80] - 2026-12-13
 ### ✨ 세션 리스트별 무료 LLM 우선 사용 지침 설정 기능 추가 (`server.mjs`, `public/index.html`, `public/mobile.js`, `public/mobile.css`)
 - 세션 리스트 케밥 메뉴(`⋮`)에 **무료 LLM 우선: 켜짐/꺼짐** 토글(`POST /api/sessions/free-llm`)을 추가하고 `data/session_free_llm_prefs.json`에 영구 저장하도록 구현

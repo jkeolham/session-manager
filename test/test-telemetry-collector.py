@@ -456,5 +456,81 @@ class TestTelemetryCollector(unittest.TestCase):
             self.assertEqual(hist["freeLlm"][0]["total_calls_today"], 5)
 
 
+
+    def test_free_llm_routing_aggregation(self):
+        now = 1700000000.0
+        with tempfile.TemporaryDirectory() as tmp:
+            hist = Path(tmp) / "free_llm_history.jsonl"
+            # Missing file and empty file both yield zeroed structure.
+            missing = tc.collect_free_llm_routing("24h", history_path=hist, now_ts=now)
+            self.assertEqual(missing["total"], 0)
+            self.assertEqual(missing["recent"], [])
+            hist.write_text("", encoding="utf-8")
+            self.assertEqual(tc.collect_free_llm_routing("1h", history_path=hist, now_ts=now)["total"], 0)
+
+            rows = [
+                {"timestamp": int((now - 600) * 1000), "session": "rc_a", "classification": "simple",
+                 "status": "success", "engine": "llm_fallback.py", "model": "m1", "provider": "gemini",
+                 "approvalMode": None, "fallback": False, "fallbackReason": None, "durationMs": 2000,
+                 "requestText": "SECRET_REQUEST", "responseText": "SECRET_RESPONSE",
+                 "attempts": [{"engine": "llm_fallback.py", "model": "m1", "ok": True, "reason": None,
+                               "durationMs": 2000, "approvalMode": None, "toolCallCount": None}],
+                 "changedFiles": {"created": [], "modified": [], "deleted": []}},
+                {"timestamp": int((now - 300) * 1000), "session": "rc_b", "classification": "write",
+                 "status": "fallback", "engine": None, "model": None, "provider": None,
+                 "approvalMode": "auto", "fallback": True, "fallbackReason": "empty_response",
+                 "durationMs": 100000, "requestText": "SECRET_REQUEST2", "responseText": "",
+                 "attempts": [
+                     {"engine": "gemini-cli", "model": "g1", "ok": False, "reason": "empty_response",
+                      "durationMs": 40000, "approvalMode": "yolo", "toolCallCount": None},
+                     {"engine": "opencode-ai", "model": "o1", "ok": False, "reason": "empty_response",
+                      "durationMs": 60000, "approvalMode": "auto", "toolCallCount": 0}],
+                 "changedFiles": {"created": ["a.txt"], "modified": ["b.py", "c.py"], "deleted": []}},
+                # Outside 1h but inside 24h.
+                {"timestamp": int((now - 7200) * 1000), "session": "rc_c", "classification": "write",
+                 "status": "success", "engine": "gemini-cli", "model": "g1", "provider": "gemini-cli",
+                 "approvalMode": "yolo", "fallback": False, "fallbackReason": None, "durationMs": 5000,
+                 "attempts": [{"engine": "gemini-cli", "model": "g1", "ok": True, "reason": None,
+                               "durationMs": 5000, "approvalMode": "yolo", "toolCallCount": 2}],
+                 "changedFiles": {"created": [], "modified": ["d.py"], "deleted": ["e.py"]}},
+            ]
+            hist.write_text(
+                "\n".join([json.dumps(rows[0]), "{broken json", json.dumps(rows[1]), "42", json.dumps(rows[2]), ""]),
+                encoding="utf-8",
+            )
+
+            r24 = tc.collect_free_llm_routing("24h", history_path=hist, now_ts=now)
+            self.assertEqual(r24["total"], 3)
+            self.assertEqual(r24["success"], 2)
+            self.assertEqual(r24["fallback"], 1)
+            self.assertEqual(r24["fallbackRatePct"], 33.3)
+            self.assertEqual(r24["byClassification"]["write"]["total"], 2)
+            self.assertEqual(r24["byClassification"]["write"]["fallbackRatePct"], 50.0)
+            self.assertEqual(r24["byEngine"]["gemini-cli"]["attempts"], 2)
+            self.assertEqual(r24["byEngine"]["gemini-cli"]["byReason"]["empty_response"], 1)
+            self.assertEqual(r24["byEngine"]["opencode-ai"]["failure"], 1)
+            self.assertEqual(r24["byApprovalMode"]["yolo"]["attempts"], 2)
+            self.assertEqual(r24["byApprovalMode"]["auto"]["failure"], 1)
+            self.assertEqual(r24["byFallbackReason"], {"empty_response": 1})
+            self.assertEqual(r24["changedFiles"], {"created": 1, "modified": 3, "deleted": 1})
+            self.assertEqual(len(r24["recent"]), 3)
+            self.assertEqual(r24["recent"][0]["session"], "rc_b")  # newest first
+            self.assertEqual(r24["recent"][0]["changedFiles"]["modifiedCount"], 2)
+
+            # Raw prompt/response text must never leak into the payload.
+            blob = json.dumps(r24, ensure_ascii=False)
+            self.assertNotIn("SECRET_REQUEST", blob)
+            self.assertNotIn("SECRET_RESPONSE", blob)
+            self.assertNotIn("requestText", blob)
+            self.assertNotIn("responseText", blob)
+
+            # Range filter: 1h excludes the 2h-old entry.
+            r1 = tc.collect_free_llm_routing("1h", history_path=hist, now_ts=now)
+            self.assertEqual(r1["total"], 2)
+            self.assertEqual(r1["fallbackRatePct"], 50.0)
+            r6 = tc.collect_free_llm_routing("6h", history_path=hist, now_ts=now)
+            self.assertEqual(r6["total"], 3)
+
+
 if __name__ == "__main__":
     unittest.main()

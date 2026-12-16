@@ -484,3 +484,47 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* Free LLM routing panel */
+.dash-routing-card { min-width: 0; overflow: hidden; }
+.dash-routing-empty {
+  text-align: center; color: var(--text-secondary, #9aa0a6);
+  font-size: 12px; padding: 14px;
+}
+.dash-routing-summary {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px;
+}
+.dash-routing-buckets {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px;
+}
+.dash-routing-bucket-title {
+  font-size: 12px; font-weight: 600; color: var(--text-secondary, #9aa0a6); margin-bottom: 6px;
+}
+.dash-routing-bucket {
+  display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline;
+  font-size: 11.5px; color: var(--text-secondary, #9aa0a6);
+  padding: 6px 8px; margin-bottom: 6px; min-width: 0;
+  background: var(--bg-secondary, #16161a);
+  border: 1px solid var(--border-color, #27282e); border-radius: 10px;
+}
+.dash-routing-bucket-name {
+  font-weight: 600; color: var(--text-primary, #f1f3f4);
+  min-width: 0; overflow-wrap: anywhere; word-break: break-word;
+}
+.dash-routing-table-wrap { overflow-x: auto; max-width: 100%; }
+.dash-routing-table { min-width: 640px; }
+.dash-routing-attempts, .dash-routing-files {
+  max-width: 300px; overflow-wrap: anywhere; word-break: break-word;
+}
+.dash-routing-files-names {
+  font-size: 10.5px; color: var(--text-secondary, #9aa0a6);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 260px;
+}
+@media (max-width: 960px) {
+  .dash-routing-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .dash-routing-buckets { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .dash-routing-summary { grid-template-columns: 1fr; }
+  .dash-routing-table { min-width: 560px; }
+}

@@ -27,6 +27,7 @@ DEFAULT_TRANSCRIPT_CACHE_PATH = DATA_DIR / "transcript_cache.json"
 DEFAULT_PROC_STAT_LIVE_CACHE_PATH = DATA_DIR / "proc_stat_live.json"
 DEFAULT_PROC_STAT_SNAP_CACHE_PATH = DATA_DIR / "proc_stat_snapshot.json"
 DEFAULT_PROBE_CACHE_PATH = DATA_DIR / "free_llm_probe_cache.json"
+DEFAULT_FREE_LLM_HISTORY_PATH = DATA_DIR / "free_llm_history.jsonl"
 
 DEFAULT_ENV_PATH = Path.home() / ".config" / "jarvis-llm" / "free_keys.env"
 DEFAULT_USAGE_LOG_PATH = Path.home() / ".config" / "jarvis-llm" / "usage.jsonl"
@@ -1574,10 +1575,215 @@ def query_history(
         conn.close()
 
 
+
+FREE_LLM_ROUTING_WINDOWS = {"1h": 3600, "6h": 21600, "24h": 86400}
+
+
+def _routing_empty(range_key: str) -> Dict[str, Any]:
+    return {
+        "range": range_key if range_key in FREE_LLM_ROUTING_WINDOWS else "24h",
+        "total": 0,
+        "success": 0,
+        "fallback": 0,
+        "fallbackRate": 0.0,
+        "fallbackRatePct": 0.0,
+        "avgDurationMs": 0,
+        "totalDurationMs": 0,
+        "maxDurationMs": 0,
+        "byClassification": {},
+        "byEngine": {},
+        "byApprovalMode": {},
+        "byFallbackReason": {},
+        "changedFiles": {"created": 0, "modified": 0, "deleted": 0},
+        "recent": [],
+    }
+
+
+def _routing_ts_sec(value: Any) -> float:
+    """History timestamps are epoch ms; tolerate epoch s and ISO strings."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        v = float(value)
+        return v / 1000.0 if v > 1e11 else v
+    return _parse_to_epoch(value)
+
+
+def _routing_str(value: Any, limit: int = 120) -> Optional[str]:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text[:limit] if text else None
+
+
+def _routing_changed_files(value: Any) -> Dict[str, Any]:
+    out: Dict[str, Any] = {}
+    src = value if isinstance(value, dict) else {}
+    for kind in ("created", "modified", "deleted"):
+        names = src.get(kind) if isinstance(src.get(kind), list) else []
+        clean = [str(n)[:200] for n in names if isinstance(n, (str, os.PathLike))][:20]
+        out[kind] = clean
+        out[kind + "Count"] = len(names)
+    return out
+
+
+def collect_free_llm_routing(
+    range_key: str = "24h",
+    history_path: Optional[Any] = None,
+    now_ts: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Aggregate data/free_llm_history.jsonl into dashboard metadata.
+
+    Only routing metadata is returned: requestText/responseText/handoff and
+    other raw prompt/response fields are never copied into the payload.
+    Broken lines and entries without a usable timestamp are skipped; a
+    missing/empty file yields a zeroed structure.
+    """
+    range_key = range_key if range_key in FREE_LLM_ROUTING_WINDOWS else "24h"
+    result = _routing_empty(range_key)
+    path = Path(history_path) if history_path is not None else DEFAULT_FREE_LLM_HISTORY_PATH
+    if not path.exists():
+        return result
+    now = float(now_ts) if now_ts is not None else time.time()
+    since = now - FREE_LLM_ROUTING_WINDOWS[range_key]
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return result
+
+    entries: List[Dict[str, Any]] = []
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            entry = json.loads(line)
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(entry, dict):
+            continue
+        ts_sec = _routing_ts_sec(entry.get("timestamp"))
+        if not ts_sec or ts_sec < since or ts_sec > now + 300:
+            continue
+        entries.append({**entry, "_ts_sec": ts_sec})
+    entries.sort(key=lambda e: e["_ts_sec"])
+
+    durations: List[int] = []
+    for entry in entries:
+        status = _routing_str(entry.get("status")) or "unknown"
+        is_fallback = bool(entry.get("fallback")) or status == "fallback"
+        is_success = status == "success" and not is_fallback
+        duration = max(0, _safe_int(entry.get("durationMs"), 0))
+        durations.append(duration)
+        result["total"] += 1
+        result["success"] += 1 if is_success else 0
+        result["fallback"] += 1 if is_fallback else 0
+        result["totalDurationMs"] += duration
+        result["maxDurationMs"] = max(result["maxDurationMs"], duration)
+
+        classification = _routing_str(entry.get("classification")) or "unknown"
+        cls = result["byClassification"].setdefault(
+            classification,
+            {"total": 0, "success": 0, "fallback": 0, "fallbackRatePct": 0.0,
+             "totalDurationMs": 0, "avgDurationMs": 0},
+        )
+        cls["total"] += 1
+        cls["success"] += 1 if is_success else 0
+        cls["fallback"] += 1 if is_fallback else 0
+        cls["totalDurationMs"] += duration
+
+        reason = _routing_str(entry.get("fallbackReason"))
+        if is_fallback and reason:
+            result["byFallbackReason"][reason] = result["byFallbackReason"].get(reason, 0) + 1
+
+        changed = _routing_changed_files(entry.get("changedFiles"))
+        for kind in ("created", "modified", "deleted"):
+            result["changedFiles"][kind] += changed[kind + "Count"]
+
+        attempts = entry.get("attempts") if isinstance(entry.get("attempts"), list) else []
+        # Entries without attempts still count toward engine/approval buckets.
+        attempt_rows = [a for a in attempts if isinstance(a, dict)] or [{
+            "engine": entry.get("engine"), "model": entry.get("model"),
+            "ok": is_success, "reason": reason, "durationMs": duration,
+            "approvalMode": entry.get("approvalMode"),
+            "toolCallCount": entry.get("toolCallCount"),
+        }]
+        clean_attempts = []
+        for att in attempt_rows:
+            engine = _routing_str(att.get("engine")) or "unknown"
+            approval = _routing_str(att.get("approvalMode")) or "none"
+            att_duration = max(0, _safe_int(att.get("durationMs"), 0))
+            att_ok = bool(att.get("ok"))
+            att_reason = _routing_str(att.get("reason"))
+            eng = result["byEngine"].setdefault(
+                engine,
+                {"attempts": 0, "success": 0, "failure": 0, "totalDurationMs": 0,
+                 "avgDurationMs": 0, "byReason": {}, "models": {}},
+            )
+            eng["attempts"] += 1
+            eng["success"] += 1 if att_ok else 0
+            eng["failure"] += 0 if att_ok else 1
+            eng["totalDurationMs"] += att_duration
+            if not att_ok and att_reason:
+                eng["byReason"][att_reason] = eng["byReason"].get(att_reason, 0) + 1
+            model = _routing_str(att.get("model"), 160)
+            if model:
+                eng["models"][model] = eng["models"].get(model, 0) + 1
+            appr = result["byApprovalMode"].setdefault(
+                approval, {"attempts": 0, "success": 0, "failure": 0, "totalDurationMs": 0, "avgDurationMs": 0}
+            )
+            appr["attempts"] += 1
+            appr["success"] += 1 if att_ok else 0
+            appr["failure"] += 0 if att_ok else 1
+            appr["totalDurationMs"] += att_duration
+            clean_attempts.append({
+                "engine": engine if engine != "unknown" else None,
+                "model": model,
+                "ok": att_ok,
+                "reason": att_reason,
+                "durationMs": att_duration,
+                "approvalMode": None if approval == "none" else approval,
+                "toolCallCount": att.get("toolCallCount") if isinstance(att.get("toolCallCount"), int) else None,
+            })
+
+        ts_ms = int(entry["_ts_sec"] * 1000)
+        result["recent"].append({
+            "timestampMs": ts_ms,
+            "timestamp": datetime.datetime.fromtimestamp(entry["_ts_sec"], KST).isoformat(),
+            "session": _routing_str(entry.get("session"), 64),
+            "classification": classification,
+            "status": status,
+            "engine": _routing_str(entry.get("engine")),
+            "model": _routing_str(entry.get("model"), 160),
+            "provider": _routing_str(entry.get("provider")),
+            "approvalMode": _routing_str(entry.get("approvalMode")),
+            "fallback": is_fallback,
+            "fallbackReason": reason,
+            "durationMs": duration,
+            "toolCallCount": entry.get("toolCallCount") if isinstance(entry.get("toolCallCount"), int) else None,
+            "attempts": clean_attempts,
+            "changedFiles": changed,
+        })
+
+    total = result["total"]
+    if total:
+        result["fallbackRate"] = round(result["fallback"] / total, 4)
+        result["fallbackRatePct"] = round(result["fallback"] / total * 100, 1)
+        result["avgDurationMs"] = int(round(sum(durations) / total))
+    for cls in result["byClassification"].values():
+        if cls["total"]:
+            cls["fallbackRatePct"] = round(cls["fallback"] / cls["total"] * 100, 1)
+            cls["avgDurationMs"] = int(round(cls["totalDurationMs"] / cls["total"]))
+    for bucket in list(result["byEngine"].values()) + list(result["byApprovalMode"].values()):
+        if bucket["attempts"]:
+            bucket["avgDurationMs"] = int(round(bucket["totalDurationMs"] / bucket["attempts"]))
+    result["recent"] = result["recent"][-20:][::-1]
+    return result
+
+
 def collect_live_dashboard(
     range_key: str = "24h",
     refresh_probes: bool = False,
     is_snapshot: bool = False,
+    free_llm_history_path: Optional[Any] = None,
 ) -> Dict[str, Any]:
     errors: List[Dict[str, str]] = []
     procs = _read_process_list()
@@ -1628,6 +1834,14 @@ def collect_live_dashboard(
     except Exception as exc:
         errors.append({"section": "history", "message": str(exc)})
 
+    try:
+        free_llm_routing = collect_free_llm_routing(
+            range_key=range_key, history_path=free_llm_history_path
+        )
+    except Exception as exc:
+        errors.append({"section": "freeLlmRouting", "message": str(exc)})
+        free_llm_routing = _routing_empty(range_key)
+
     total_inp = sum(s["inputTokens"] for s in sessions)
     total_cache = sum(s["cacheReadTokens"] for s in sessions)
     total_out = sum(s["outputTokens"] for s in sessions)
@@ -1665,6 +1879,7 @@ def collect_live_dashboard(
         "sessions": sessions,
         "system": system,
         "integrations": integrations,
+        "freeLlmRouting": free_llm_routing,
         "errors": errors,
     }
 

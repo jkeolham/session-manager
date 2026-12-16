@@ -21,6 +21,11 @@ async function runDashboardApiTests() {
     assert(data1.integrations.paidWeeklyBreakdown && Array.isArray(data1.integrations.paidWeeklyBreakdown.sessions), 'integrations.paidWeeklyBreakdown.sessions must be an array');
     assert(Array.isArray(data1.integrations.freeLlm.providers), 'integrations.freeLlm.providers must be an array');
     assert(Array.isArray(data1.errors), 'errors must be an array');
+    assert(data1.freeLlmRouting && typeof data1.freeLlmRouting.total === 'number', 'freeLlmRouting.total must be a number');
+    assert(Array.isArray(data1.freeLlmRouting.recent), 'freeLlmRouting.recent must be an array');
+    assert(data1.freeLlmRouting.byClassification && data1.freeLlmRouting.byEngine && data1.freeLlmRouting.byApprovalMode, 'freeLlmRouting buckets must be present');
+    assert(!JSON.stringify(data1.freeLlmRouting).includes('requestText'), 'freeLlmRouting must not expose requestText');
+    assert(!JSON.stringify(data1.freeLlmRouting).includes('responseText'), 'freeLlmRouting must not expose responseText');
     console.log('✅ GET /api/dashboard?range=1h schema passed');
 
     // 2. Secret redaction check
