@@ -1,5 +1,8 @@
 # Session Manager Changelog
 
+## [v1.3.82] - 2026-12-16
+- 무료 LLM 한도 사유 정확 기록(stdout 429/rate limit/free-models-per-day 감지, quota_exceeded/rate_limited 구분), gemini-cli 빈 최종 응답 시 짧은 요약 재요청 최대 2회, opencode-ai 일일 한도 초과 시 다음 UTC 자정까지 쿨다운 건너뛰기(`server.mjs`, `test/test-free-llm-send.mjs`)
+
 ## [v1.3.81] - 2026-12-16
 ### 🧭 대시보드 무료 LLM 실행 경로 패널 추가 (`telemetry_collector.py`, `public/dashboard.js`, `public/dashboard.css`)
 - `data/free_llm_history.jsonl`을 구간(1h/6h/24h)별로 집계해 `/api/dashboard` 응답 `freeLlmRouting` 키로 제공(분류·엔진·approvalMode·폴백률·소요시간·변경 파일 메타·최근 20건, 요청/응답 원문 미노출)

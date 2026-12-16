@@ -22,6 +22,7 @@ const TELEMETRY_COLLECTOR_PY = path.join(__dirname, 'telemetry_collector.py');
 const GLOBAL_MODEL_OVERRIDE_PATH = path.join(__dirname, 'data', 'global_model_override.json');
 const SESSION_FREE_LLM_PREFS_PATH = path.join(__dirname, 'data', 'session_free_llm_prefs.json');
 const FREE_LLM_HISTORY_PATH = path.join(__dirname, 'data', 'free_llm_history.jsonl');
+const FREE_LLM_QUOTA_COOLDOWN_PATH = path.join(__dirname, 'data', 'free_llm_quota_cooldown.json');
 // Absolute paths / key names are deliberately not embedded in the directive
 // that is sent into an agy conversation; the server-side free runner below
 // owns the concrete binary paths, isolated HOMEs and key loading.
@@ -42,6 +43,9 @@ const FREE_YOLO_GEMINI_TIMEOUT_MS = 240000;
 const FREE_YOLO_OPENCODE_TIMEOUT_MS = 240000;
 const FREE_YOLO_MAX_CONCURRENT = 2;
 const FREE_YOLO_QUEUE_TIMEOUT_MS = 120000;
+const GEMINI_EMPTY_MAX_RETRIES = 2;
+const GEMINI_EMPTY_RETRY_TIMEOUT_MS = 60000;
+const OPENCODE_QUOTA_COOLDOWN_MS = 3 * 60 * 60 * 1000;
 const DASHBOARD_CACHE_TTL_MS = 3000;
 const DASHBOARD_REFRESH_COOLDOWN_MS = 2000;
 const DASHBOARD_ALLOWED_RANGES = new Set(['1h', '6h', '24h']);
@@ -493,6 +497,23 @@ export function stripFreeLlmDirective(text) {
   return String(text || '').replace(/^\[시스템 지침:[^\]]*\]\s*/, '').trim();
 }
 
+// Quota (daily/free-tier exhaustion) vs rate-limit (too many requests)
+// are recorded separately so history/dashboard can tell them apart.
+// free-models-per-day is OpenRouter's daily free-model cap and wins over
+// the "Rate limit exceeded:" prefix it usually arrives with.
+const FREE_LLM_QUOTA_RE = /(?:free[-_ ]models?[-_ ]per[-_ ]day|free model requests per day|daily\s+(?:quota|limit|usage)[^\n]{0,60}(?:exceed|exhaust|reach)|(?:quota|usage limit|daily limit)[^\n]{0,40}(?:exceeded|exhausted|reached)|exceeded[^\n]{0,40}(?:quota|daily limit|usage limit)|insufficient[ _-]?quota|quota[ _-]?(?:exceeded|exhausted)|RESOURCE_EXHAUSTED|Individual quota reached|exhausted your capacity|quota will reset|쿼터[^\n]{0,30}(?:소진|초과|도달)|(?:일일\s*)?사용량 한도[^\n]{0,20}(?:도달|초과)|일일 한도[^\n]{0,20}(?:도달|초과|소진))/i;
+const FREE_LLM_RATE_LIMIT_RE = /(?:rate[ _-]?limit(?:ed|s)?[^\n]{0,40}(?:exceeded|reached)|rate_limited|RateLimitError|too many requests|\b429\b[^\n]{0,80}(?:quota|rate|limit|exceed|exhaust|too many)|(?:http|status|code)[:\s"']*429\b|"code"\s*:\s*429\b)/i;
+const FREE_LLM_AUTH_RE = /(?:invalid api key|api key\s+(?:is\s+)?(?:invalid|missing|not valid)|unauthorized|authentication\s+(?:failed|error)|인증[^\n]{0,20}(?:실패|오류|만료)|자격 증명[^\n]{0,20}(?:실패|오류))/i;
+
+function quotaOrRateReason(text, broad = false) {
+  if (FREE_LLM_QUOTA_RE.test(text)) return 'quota_exceeded';
+  if (FREE_LLM_RATE_LIMIT_RE.test(text)) return 'rate_limited';
+  // Process output (not an answer) mentioning a rate limit / bare 429
+  // status line is a failure notice even without "exceeded" wording.
+  if (broad && /(?:\brate[ _-]?limit\b|(?:^|\n)\s*(?:error[:\s]*)?429\b)/i.test(text)) return 'rate_limited';
+  return null;
+}
+
 // Returns a sanitized failure category, or null when the text looks like a
 // real answer. Quota/auth phrasing only counts near the start or in a short
 // reply, so a long answer *about* 429/quota is not misread as a failure.
@@ -500,19 +521,54 @@ export function freeLlmFailureReason(text) {
   const value = typeof text === 'string' ? text.trim() : '';
   if (!value) return 'empty_response';
   if (value.includes(FREE_LLM_FALLBACK_SENTINEL)) return 'fallback_required';
-  const head = value.slice(0, 300);
-  const probe = value.length <= 2000 ? value : head;
-  if (/(?:\b429\b[^\n]{0,80}(?:quota|rate|limit|exceed|exhaust|too many)|RESOURCE_EXHAUSTED|Individual quota reached|quota\s+(?:exceeded|exhausted|reached)|rate limit\s+(?:exceeded|reached)|쿼터[^\n]{0,30}(?:소진|초과|도달)|사용량 한도[^\n]{0,20}(?:도달|초과))/i.test(probe)) {
-    return 'quota_or_rate_limit';
-  }
-  if (/(?:invalid api key|api key\s+(?:is\s+)?(?:invalid|missing|not valid)|unauthorized|authentication\s+(?:failed|error)|인증[^\n]{0,20}(?:실패|오류|만료)|자격 증명[^\n]{0,20}(?:실패|오류))/i.test(probe)) {
-    return 'auth_error';
-  }
-  return null;
+  const probe = value.length <= 2000 ? value : value.slice(0, 300);
+  return quotaOrRateReason(probe)
+    || (FREE_LLM_AUTH_RE.test(probe) ? 'auth_error' : null);
+}
+
+// Scan raw process stdout/stderr (or a CLI error event) for a failure
+// notice anywhere in the output: CLIs often print the quota notice to
+// stdout after long JSON/event streams, where the answer-text head probe
+// above would miss it. Only call this for failed/empty runs, never to
+// judge a successful answer. Returns null when nothing specific is found
+// (in particular, empty input is null here, not 'empty_response', so
+// callers can fall through from stderr to stdout).
+export function freeLlmProcessFailureReason(text) {
+  const value = typeof text === 'string' ? text.trim() : '';
+  if (!value) return null;
+  if (value.includes(FREE_LLM_FALLBACK_SENTINEL)) return 'fallback_required';
+  return quotaOrRateReason(value, true)
+    || (FREE_LLM_AUTH_RE.test(value) ? 'auth_error' : null);
 }
 
 export function isQuotaErrorText(text) {
-  return /(?:\b429\b|quota|RESOURCE_EXHAUSTED|rate limit|usage limit|5-hour|한도[^\n]{0,20}(?:도달|초과)|쿼터[^\n]{0,30}(?:소진|초과|도달))/i.test(String(text || ''));
+  const value = String(text || '');
+  return quotaOrRateReason(value, true) !== null
+    || /(?:\b429\b|quota|RESOURCE_EXHAUSTED|usage limit|5-hour|한도[^\n]{0,20}(?:도달|초과)|쿼터[^\n]{0,30}(?:소진|초과|도달))/i.test(value);
+}
+
+export function isDailyQuotaText(text) {
+  return /(?:free[-_ ]models?[-_ ]per[-_ ]day|per day|daily|일일|하루)/i.test(String(text || ''));
+}
+
+export function nextUtcMidnightMs(nowMs = Date.now()) {
+  const d = new Date(nowMs);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1);
+}
+
+// Short re-ask used when gemini-cli processed a long prompt but returned
+// an empty final answer. The excerpt is head+tail bounded, and write/exec
+// work must not be redone (the first run may already have applied it) —
+// only a brief result summary is requested.
+export function buildGeminiEmptyRetryPrompt(originalPrompt, retry = 1) {
+  const value = String(originalPrompt || '');
+  const excerpt = value.length <= 2000
+    ? value
+    : `${value.slice(0, 1000)}\n…(중간 생략)…\n${value.slice(-1000)}`;
+  return '이전 응답이 비어 있었다. 아래 원 요청에 대해 한국어로 5줄 이내로 짧게 요약해 답하라. '
+    + '파일 수정·생성·삭제나 명령 실행 같은 쓰기·실행 작업은 다시 수행하지 마라. '
+    + '이미 수행됐을 수 있는 작업이면 현재 상태만 확인해 완료 여부와 결과만 짧게 보고하고, '
+    + `확인할 수 없으면 그 사실만 밝혀라. (요약 재요청 ${retry}회차)\n\n[원 요청 발췌]\n${excerpt}`;
 }
 
 export function buildHandoffFromTurns(turns, options = {}) {
@@ -631,15 +687,74 @@ export function runFreeSubprocess({ bin, args = [], cwd, env, input = null, time
   });
 }
 
-function freeEngineFailure(reason) {
-  return Object.assign(new Error(reason), { reason });
+function freeEngineFailure(reason, extra = {}) {
+  return Object.assign(new Error(reason), { reason, ...extra });
 }
 
-function reasonFromProcessResult(result) {
+// A quota/rate-limit notice may be on stdout while stderr is empty (or
+// vice versa). Empty stderr must not short-circuit to 'empty_response'
+// before stdout is checked — that misrecorded daily-limit notices.
+export function reasonFromProcessResult(result = {}) {
   if (result.timedOut) return 'timeout';
   if (result.spawnError) return 'engine_unavailable';
   if (result.outputTooLarge) return 'output_too_large';
-  return freeLlmFailureReason(result.stderr) || freeLlmFailureReason(result.stdout) || 'exit_nonzero';
+  const specific = freeLlmProcessFailureReason(result.stderr)
+    || freeLlmProcessFailureReason(result.stdout);
+  if (specific) return specific;
+  const hasOutput = Boolean(String(result.stdout || '').trim() || String(result.stderr || '').trim());
+  if (!hasOutput) return result.code === 0 ? 'empty_response' : 'exit_nonzero';
+  return 'exit_nonzero';
+}
+
+// Persistent per-engine quota cooldown (data/free_llm_quota_cooldown.json),
+// mirrored in memory so a failed file write still skips within this
+// process. Entries expire on their own; an expired entry is cleared and
+// the engine is tried again.
+const freeLlmQuotaCooldownMemory = new Map();
+
+function readQuotaCooldownFile(cooldownPath) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(cooldownPath, 'utf-8'));
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch (e) { return {}; }
+}
+
+function writeQuotaCooldownFile(cooldownPath, entries) {
+  try {
+    fs.mkdirSync(path.dirname(cooldownPath), { recursive: true });
+    const tmp = `${cooldownPath}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(entries));
+    fs.renameSync(tmp, cooldownPath);
+  } catch (e) { /* memory mirror still applies */ }
+}
+
+export function getQuotaCooldownUntil(cooldownPath, engine, nowMs = Date.now()) {
+  if (!cooldownPath) return 0;
+  const key = `${cooldownPath}:${engine}`;
+  const fileUntil = Number(readQuotaCooldownFile(cooldownPath)?.[engine]?.until || 0);
+  const until = Math.max(fileUntil, Number(freeLlmQuotaCooldownMemory.get(key) || 0));
+  if (until > nowMs) return until;
+  if (until > 0) clearQuotaCooldown(cooldownPath, engine);
+  return 0;
+}
+
+export function recordQuotaCooldown(cooldownPath, engine, untilMs, reason, nowMs = Date.now()) {
+  if (!cooldownPath || !(untilMs > nowMs)) return 0;
+  freeLlmQuotaCooldownMemory.set(`${cooldownPath}:${engine}`, untilMs);
+  const entries = readQuotaCooldownFile(cooldownPath);
+  entries[engine] = { until: untilMs, reason: reason || null, setAt: nowMs };
+  writeQuotaCooldownFile(cooldownPath, entries);
+  return untilMs;
+}
+
+export function clearQuotaCooldown(cooldownPath, engine) {
+  if (!cooldownPath) return;
+  freeLlmQuotaCooldownMemory.delete(`${cooldownPath}:${engine}`);
+  const entries = readQuotaCooldownFile(cooldownPath);
+  if (entries[engine]) {
+    delete entries[engine];
+    writeQuotaCooldownFile(cooldownPath, entries);
+  }
 }
 
 const LLM_FALLBACK_PROVIDER_MODELS = {
@@ -703,6 +818,30 @@ export async function runFreeLlm(prompt, classification = 'simple', deps = {}) {
     + '비밀값은 출력·기록하지 마라. 수행 후 무엇을 만들거나 수정·삭제했는지, 실행한 명령과 검증 결과를 짧게 보고하라.\n\n'
     + prompt;
   const enginePrompt = yolo ? yoloPrompt : readonlyPrompt;
+  const nowMs = () => (typeof deps.nowMs === 'function' ? deps.nowMs()
+    : (typeof deps.nowMs === 'number' ? deps.nowMs : Date.now()));
+  // Persisted cooldown only on the real exec path (or an explicit deps
+  // path) so injected-exec unit tests stay hermetic and never read or
+  // write the production cooldown file.
+  const quotaCooldownPath = deps.disableQuotaCooldown === true ? null
+    : (deps.quotaCooldownPath || deps.opencodeCooldownPath
+      || (usingRealExec ? FREE_LLM_QUOTA_COOLDOWN_PATH : null));
+  const opencodeCooldownUntil = () => getQuotaCooldownUntil(quotaCooldownPath, 'opencode-ai', nowMs());
+  const recordOpencodeCooldown = (reason, rawText) => {
+    if (!quotaCooldownPath) return 0;
+    const now = nowMs();
+    let until = 0;
+    if (isDailyQuotaText(rawText) && (reason === 'quota_exceeded' || reason === 'rate_limited')) {
+      // Daily free-model cap (e.g. free-models-per-day): skip until the
+      // next UTC midnight instead of burning a long timeout every call.
+      until = nextUtcMidnightMs(now);
+    } else if (reason === 'quota_exceeded') {
+      until = now + (typeof deps.opencodeQuotaCooldownMs === 'number'
+        ? deps.opencodeQuotaCooldownMs : OPENCODE_QUOTA_COOLDOWN_MS);
+    }
+    // A plain (per-minute) rate_limited gets no cooldown: retry next call.
+    return until ? recordQuotaCooldown(quotaCooldownPath, 'opencode-ai', until, reason, now) : 0;
+  };
 
   async function tryEngine(engine, model, run, approvalMode = null) {
     const attemptStarted = Date.now();
@@ -716,7 +855,8 @@ export async function runFreeLlm(prompt, classification = 'simple', deps = {}) {
         durationMs: Date.now() - attemptStarted,
         approvalMode: result.approvalMode || approvalMode,
         workdir: yolo ? cwd : null,
-        toolCallCount: typeof result.toolCallCount === 'number' ? result.toolCallCount : null
+        toolCallCount: typeof result.toolCallCount === 'number' ? result.toolCallCount : null,
+        ...(typeof result.emptyRetryCount === 'number' ? { emptyRetryCount: result.emptyRetryCount } : {})
       });
       return result;
     } catch (err) {
@@ -724,7 +864,9 @@ export async function runFreeLlm(prompt, classification = 'simple', deps = {}) {
       attempts.push({
         engine, model: model || null, ok: false, reason,
         durationMs: Date.now() - attemptStarted,
-        approvalMode, workdir: yolo ? cwd : null, toolCallCount: null
+        approvalMode, workdir: yolo ? cwd : null, toolCallCount: null,
+        ...(typeof err?.emptyRetryCount === 'number' ? { emptyRetryCount: err.emptyRetryCount } : {}),
+        ...(typeof err?.cooldownUntil === 'number' ? { cooldownUntil: err.cooldownUntil } : {})
       });
       return null;
     }
@@ -749,10 +891,13 @@ export async function runFreeLlm(prompt, classification = 'simple', deps = {}) {
       try { data = JSON.parse(String(result.stdout || '').trim()); } catch (e) {}
       if (!data || data.ok !== true || !String(data.text || '').trim()) {
         const errText = Array.isArray(data?.errors) ? data.errors.join(' ') : '';
+        const specific = freeLlmProcessFailureReason(errText)
+          || freeLlmProcessFailureReason(result.stdout)
+          || freeLlmProcessFailureReason(result.stderr);
         throw freeEngineFailure(
           (result.timedOut || result.spawnError || result.outputTooLarge)
             ? reasonFromProcessResult(result)
-            : (freeLlmFailureReason(errText) || (data ? 'empty_response' : reasonFromProcessResult(result)))
+            : (specific || (data ? 'empty_response' : reasonFromProcessResult(result)))
         );
       }
       const provider = data.provider || null;
@@ -771,29 +916,69 @@ export async function runFreeLlm(prompt, classification = 'simple', deps = {}) {
     const isolatedHome = deps.geminiHome || GEMINI_CLI_ISOLATED_HOME;
     fs.mkdirSync(isolatedHome, { recursive: true });
     const approvalMode = yolo ? 'yolo' : 'plan';
-    const result = await execImpl({
-      bin,
-      args: ['-p', enginePrompt, '-m', model, '--approval-mode', approvalMode, '--skip-trust', '--output-format', 'json'],
-      cwd,
-      env: { ...baseEnv, HOME: isolatedHome, GEMINI_API_KEY: apiKey },
-      input: null,
-      timeoutMs: timeouts.geminiMs
-    });
-    if (result.code !== 0 || !String(result.stdout || '').trim()) {
-      throw freeEngineFailure(reasonFromProcessResult(result));
+
+    async function runGeminiOnce(promptText, timeoutMs) {
+      const result = await execImpl({
+        bin,
+        args: ['-p', promptText, '-m', model, '--approval-mode', approvalMode, '--skip-trust', '--output-format', 'json'],
+        cwd,
+        env: { ...baseEnv, HOME: isolatedHome, GEMINI_API_KEY: apiKey },
+        input: null,
+        timeoutMs
+      });
+      if (result.code !== 0 || !String(result.stdout || '').trim()) {
+        throw freeEngineFailure(reasonFromProcessResult(result));
+      }
+      let data = null;
+      try { data = JSON.parse(String(result.stdout).trim()); } catch (e) {}
+      if (!data) {
+        // Non-JSON stdout is often the quota/rate-limit notice itself.
+        throw freeEngineFailure(freeLlmProcessFailureReason(result.stdout)
+          || freeLlmProcessFailureReason(result.stderr) || 'parse_failed');
+      }
+      const text = String(data.response || '').trim();
+      if (!text) {
+        // Empty final answer: a quota notice may still be inside the
+        // JSON (error/stats fields) or on stderr — record that instead.
+        throw freeEngineFailure(freeLlmProcessFailureReason(result.stdout)
+          || freeLlmProcessFailureReason(result.stderr) || 'empty_response');
+      }
+      const toolCallCount = [data.stats?.tools?.totalCalls, data.stats?.toolCalls, data.toolCallCount]
+        .find((v) => typeof v === 'number') ?? null;
+      return { text, toolCallCount };
     }
-    let data = null;
-    try { data = JSON.parse(String(result.stdout).trim()); } catch (e) {}
-    if (!data) throw freeEngineFailure('parse_failed');
-    const toolCallCount = [data.stats?.tools?.totalCalls, data.stats?.toolCalls, data.toolCallCount]
-      .find((v) => typeof v === 'number') ?? null;
-    return {
-      text: String(data.response || '').trim(), engine: 'gemini-cli', provider: 'gemini-cli', model,
-      approvalMode, toolCallCount
-    };
+
+    // Long prompts sometimes end with an empty final answer. Re-ask
+    // briefly (summary only, no redo of write/exec work) at most
+    // GEMINI_EMPTY_MAX_RETRIES times; any other failure (quota, auth,
+    // timeout, ...) is not retried, so this cannot loop.
+    const maxEmptyRetries = Math.max(0, Math.min(GEMINI_EMPTY_MAX_RETRIES,
+      typeof deps.geminiEmptyRetries === 'number' ? deps.geminiEmptyRetries : GEMINI_EMPTY_MAX_RETRIES));
+    const retryTimeoutMs = Math.min(timeouts.geminiMs,
+      typeof deps.geminiRetryTimeoutMs === 'number' ? deps.geminiRetryTimeoutMs : GEMINI_EMPTY_RETRY_TIMEOUT_MS);
+    for (let attemptIndex = 0; ; attemptIndex++) {
+      try {
+        const { text, toolCallCount } = attemptIndex === 0
+          ? await runGeminiOnce(enginePrompt, timeouts.geminiMs)
+          : await runGeminiOnce(buildGeminiEmptyRetryPrompt(enginePrompt, attemptIndex), retryTimeoutMs);
+        return {
+          text, engine: 'gemini-cli', provider: 'gemini-cli', model,
+          approvalMode, toolCallCount, emptyRetryCount: attemptIndex
+        };
+      } catch (err) {
+        if (err?.reason !== 'empty_response' || attemptIndex >= maxEmptyRetries) {
+          if (err && typeof err === 'object') err.emptyRetryCount = attemptIndex;
+          throw err;
+        }
+      }
+    }
   }, yolo ? 'yolo' : 'plan'));
 
   engines.push(() => tryEngine('opencode-ai', (cfg.OPENCODE_OPENROUTER_MODEL || OPENCODE_CLI_DEFAULT_MODEL).trim(), async () => {
+    const cooldownUntil = opencodeCooldownUntil();
+    if (cooldownUntil > nowMs()) {
+      throw freeEngineFailure('quota_cooldown', { cooldownUntil });
+    }
     const bin = deps.opencodeBin || OPENCODE_CLI_BIN;
     if (usingRealExec && !fs.existsSync(bin)) throw freeEngineFailure('engine_unavailable');
     const apiKey = (cfg.OPENROUTER_API_KEY || '').trim();
@@ -802,44 +987,65 @@ export async function runFreeLlm(prompt, classification = 'simple', deps = {}) {
     const isolatedHome = deps.opencodeHome || OPENCODE_CLI_ISOLATED_HOME;
     fs.mkdirSync(isolatedHome, { recursive: true });
     const approvalMode = yolo ? 'auto' : 'deny';
-    const result = await execImpl({
-      bin,
-      args: ['run', '--pure', ...(yolo ? ['--auto'] : []), '--format', 'json', '-m', model, '--dir', cwd, enginePrompt],
-      cwd,
-      env: {
-        ...baseEnv,
-        HOME: isolatedHome,
-        OPENROUTER_API_KEY: apiKey,
-        OPENCODE_CONFIG_CONTENT: yolo
-          ? '{"permission":{"edit":"allow","bash":"allow"}}'
-          : '{"permission":{"edit":"deny","bash":"deny"}}'
-      },
-      input: null,
-      timeoutMs: timeouts.opencodeMs
-    });
-    if (result.code !== 0 || !String(result.stdout || '').trim()) {
-      throw freeEngineFailure(reasonFromProcessResult(result));
-    }
-    const chunks = [];
-    let toolCallCount = 0;
-    for (const line of String(result.stdout).split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      let event = null;
-      try { event = JSON.parse(trimmed); } catch (e) { continue; }
-      if (event?.type === 'error') {
-        throw freeEngineFailure(freeLlmFailureReason(JSON.stringify(event)) || 'exit_nonzero');
+    try {
+      const result = await execImpl({
+        bin,
+        args: ['run', '--pure', ...(yolo ? ['--auto'] : []), '--format', 'json', '-m', model, '--dir', cwd, enginePrompt],
+        cwd,
+        env: {
+          ...baseEnv,
+          HOME: isolatedHome,
+          OPENROUTER_API_KEY: apiKey,
+          OPENCODE_CONFIG_CONTENT: yolo
+            ? '{"permission":{"edit":"allow","bash":"allow"}}'
+            : '{"permission":{"edit":"deny","bash":"deny"}}'
+        },
+        input: null,
+        timeoutMs: timeouts.opencodeMs
+      });
+      const rawText = `${result.stdout || ''}\n${result.stderr || ''}`;
+      if (result.code !== 0 || !String(result.stdout || '').trim()) {
+        throw freeEngineFailure(reasonFromProcessResult(result), { rawText });
       }
-      if (event?.type === 'text') {
-        const partText = event.part?.text || '';
-        if (String(partText).trim()) chunks.push(String(partText).trim());
+      const chunks = [];
+      let toolCallCount = 0;
+      for (const line of String(result.stdout).split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        let event = null;
+        try { event = JSON.parse(trimmed); } catch (e) { continue; }
+        if (event?.type === 'error') {
+          throw freeEngineFailure(
+            freeLlmProcessFailureReason(JSON.stringify(event)) || 'exit_nonzero',
+            { rawText: JSON.stringify(event) }
+          );
+        }
+        if (event?.type === 'text') {
+          const partText = event.part?.text || '';
+          if (String(partText).trim()) chunks.push(String(partText).trim());
+        }
+        if (event?.type === 'tool_use' || event?.part?.type === 'tool') toolCallCount++;
       }
-      if (event?.type === 'tool_use' || event?.part?.type === 'tool') toolCallCount++;
+      const text = chunks.join('\n').trim();
+      if (!text) {
+        // Empty answer: the daily-limit notice may be a non-JSON stdout
+        // line or inside an event the text extractor skipped.
+        throw freeEngineFailure(freeLlmProcessFailureReason(rawText) || 'empty_response', { rawText });
+      }
+      const textReason = freeLlmFailureReason(text);
+      if (textReason) throw freeEngineFailure(textReason, { rawText: text });
+      clearQuotaCooldown(quotaCooldownPath, 'opencode-ai');
+      return {
+        text, engine: 'opencode-ai', provider: 'opencode-ai', model,
+        approvalMode, toolCallCount
+      };
+    } catch (err) {
+      // Daily-limit (or generic quota) failure: persist a cooldown so
+      // later calls skip opencode-ai until it expires instead of
+      // re-hitting the exhausted free quota every time.
+      recordOpencodeCooldown(err?.reason, err?.rawText || '');
+      throw err;
     }
-    return {
-      text: chunks.join('\n').trim(), engine: 'opencode-ai', provider: 'opencode-ai', model,
-      approvalMode, toolCallCount
-    };
   }, yolo ? 'auto' : 'deny'));
 
   let releaseYoloSlot = null;

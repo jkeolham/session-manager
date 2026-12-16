@@ -10,6 +10,11 @@ const {
   createServer,
   classifyFreeLlmRequest,
   freeLlmFailureReason,
+  freeLlmProcessFailureReason,
+  reasonFromProcessResult,
+  buildGeminiEmptyRetryPrompt,
+  nextUtcMidnightMs,
+  getQuotaCooldownUntil,
   buildHandoffFromTurns,
   buildFreeLlmPrompt,
   collectFreeLlmHandoff,
@@ -322,7 +327,18 @@ test('classification and failure-phrase detection', () => {
   assert.strictEqual(classifyFreeLlmRequest('시 한 편 만들어줘'), 'simple');
   assert.strictEqual(classifyFreeLlmRequest('임시 디렉터리에 테스트 파일 하나 만들고 확인한 뒤 삭제해줘'), 'write');
   assert.strictEqual(freeLlmFailureReason(''), 'empty_response');
-  assert.strictEqual(freeLlmFailureReason('429 quota exceeded'), 'quota_or_rate_limit');
+  assert.strictEqual(freeLlmFailureReason('429 quota exceeded'), 'quota_exceeded');
+  assert.strictEqual(freeLlmFailureReason('429 Too Many Requests: rate limit exceeded'), 'rate_limited');
+  assert.strictEqual(freeLlmFailureReason('Rate limit exceeded: free-models-per-day'), 'quota_exceeded');
+  assert.strictEqual(freeLlmFailureReason('Daily limit exceeded for free models'), 'quota_exceeded');
+  assert.strictEqual(freeLlmProcessFailureReason(''), null);
+  // Quota notice on stdout with empty stderr must not become empty_response.
+  assert.strictEqual(reasonFromProcessResult({ code: 1, stdout: 'Rate limit exceeded: free-models-per-day', stderr: '' }), 'quota_exceeded');
+  assert.strictEqual(reasonFromProcessResult({ code: 1, stdout: 'x'.repeat(5000) + '\n429 rate limit exceeded', stderr: '' }), 'rate_limited');
+  assert.strictEqual(reasonFromProcessResult({ code: 1, stdout: '', stderr: '' }), 'exit_nonzero');
+  assert.strictEqual(reasonFromProcessResult({ code: 0, stdout: '', stderr: '' }), 'empty_response');
+  assert.ok(buildGeminiEmptyRetryPrompt('가'.repeat(10000), 1).length < 2600);
+  assert.ok(buildGeminiEmptyRetryPrompt('요청', 1).includes('다시 수행하지 마라'));
   assert.strictEqual(freeLlmFailureReason('Invalid API key provided'), 'auth_error');
   assert.strictEqual(freeLlmFailureReason('FALLBACK_REQUIRED'), 'fallback_required');
   const longAnswer = '429 상태 코드는 요청이 너무 많다는 뜻입니다. '.repeat(80);
@@ -378,7 +394,7 @@ test('runFreeLlm engine order, isolated HOME, failure handling', async () => {
   assert.strictEqual(result.ok, true);
   assert.strictEqual(result.engine, 'opencode-ai');
   assert.deepStrictEqual(result.attempts.map((a) => a.engine), ['gemini-cli', 'opencode-ai']);
-  assert.strictEqual(result.attempts[0].reason, 'quota_or_rate_limit');
+  assert.strictEqual(result.attempts[0].reason, 'quota_exceeded');
   assert.strictEqual(calls[0].env.HOME, '/tmp/gemini-cli-home');
   assert.ok(calls[0].args.includes('yolo'));
   assert.strictEqual(calls[0].timeoutMs, 240000);
@@ -546,4 +562,152 @@ test('runFreeSubprocess hard timeout kills the process group', async () => {
   });
   assert.strictEqual(result.timedOut, true);
   assert.ok(Date.now() - started < 5000, 'timeout must not wait for the child');
+});
+
+test('gemini-cli empty final answer: short summary re-ask, bounded retries', async () => {
+  const config = {
+    USE_FREE_LLM: 'true',
+    GEMINI_API_KEY: 'test-gemini-key',
+    GEMINI_MODEL: 'gemini-test',
+    OPENROUTER_API_KEY: 'test-openrouter-key',
+    OPENCODE_OPENROUTER_MODEL: 'openrouter/test:free'
+  };
+  const longPrompt = '긴 글 '.repeat(2000) + '위 내용을 요약해줘';
+
+  // Empty once, then the short re-ask succeeds; opencode never runs.
+  let calls = [];
+  let geminiCalls = 0;
+  let result = await runFreeLlm(longPrompt, 'tool', {
+    config,
+    execImpl: async (call) => {
+      calls.push(call);
+      if (call.bin.endsWith('/gemini')) {
+        geminiCalls++;
+        return geminiCalls === 1
+          ? { code: 0, stdout: JSON.stringify({ response: '', stats: { tools: { totalCalls: 3 } } }), stderr: '' }
+          : { code: 0, stdout: JSON.stringify({ response: '짧은 요약 결과' }), stderr: '' };
+      }
+      throw new Error('opencode must not run when the gemini re-ask succeeds');
+    }
+  });
+  assert.strictEqual(result.ok, true);
+  assert.strictEqual(result.engine, 'gemini-cli');
+  assert.strictEqual(result.text, '짧은 요약 결과');
+  assert.strictEqual(result.attempts[0].emptyRetryCount, 1);
+  assert.strictEqual(calls.length, 2);
+  const retryPrompt = calls[1].args[1];
+  assert.ok(retryPrompt.includes('이전 응답이 비어 있었다'));
+  assert.ok(retryPrompt.includes('다시 수행하지 마라'));
+  assert.ok(retryPrompt.length < calls[0].args[1].length, 're-ask must be shorter than the original');
+  assert.ok(calls[1].timeoutMs <= 60000);
+
+  // Empty every time: exactly 1 + 2 gemini calls (no loop), then opencode.
+  calls = [];
+  result = await runFreeLlm(longPrompt, 'tool', {
+    config,
+    execImpl: async (call) => {
+      calls.push(call);
+      if (call.bin.endsWith('/gemini')) {
+        return { code: 0, stdout: JSON.stringify({ response: '  ' }), stderr: '' };
+      }
+      return { code: 0, stdout: JSON.stringify({ type: 'text', part: { text: '대체 결과' } }), stderr: '' };
+    }
+  });
+  assert.strictEqual(result.ok, true);
+  assert.strictEqual(result.engine, 'opencode-ai');
+  assert.strictEqual(calls.filter((c) => c.bin.endsWith('/gemini')).length, 3);
+  assert.deepStrictEqual(result.attempts.map((a) => a.reason), ['empty_response', null]);
+  assert.strictEqual(result.attempts[0].emptyRetryCount, 2);
+
+  // Quota notice on stdout (empty stderr) is recorded precisely and is
+  // not retried as an empty response.
+  calls = [];
+  result = await runFreeLlm('조회해줘', 'tool', {
+    config,
+    execImpl: async (call) => {
+      calls.push(call);
+      if (call.bin.endsWith('/gemini')) {
+        return { code: 1, stdout: 'Rate limit exceeded: free-models-per-day', stderr: '' };
+      }
+      return { code: 0, stdout: JSON.stringify({ type: 'text', part: { text: '조회 결과' } }), stderr: '' };
+    }
+  });
+  assert.strictEqual(result.ok, true);
+  assert.strictEqual(calls.filter((c) => c.bin.endsWith('/gemini')).length, 1);
+  assert.strictEqual(result.attempts[0].reason, 'quota_exceeded');
+});
+
+test('opencode-ai daily-limit cooldown: persisted, skipped, expires', async () => {
+  const config = {
+    USE_FREE_LLM: 'true',
+    GEMINI_API_KEY: 'test-gemini-key',
+    GEMINI_MODEL: 'gemini-test',
+    OPENROUTER_API_KEY: 'test-openrouter-key',
+    OPENCODE_OPENROUTER_MODEL: 'openrouter/test:free'
+  };
+  const cooldownPath = path.join(tmpDir, 'quota-cooldown.json');
+  const now = Date.UTC(2026, 11, 16, 12, 0, 0);
+  const until = nextUtcMidnightMs(now);
+  assert.strictEqual(until, Date.UTC(2026, 11, 17, 0, 0, 0));
+
+  // Daily-limit notice on opencode stdout (empty stderr) -> cooldown file.
+  let opencodeCalls = 0;
+  const failingExec = async (call) => {
+    if (call.bin.endsWith('/gemini')) return { code: 1, stdout: '', stderr: '429 quota exceeded' };
+    opencodeCalls++;
+    return { code: 1, stdout: 'Rate limit exceeded: free-models-per-day. Add credits to unlock more.', stderr: '' };
+  };
+  let result = await runFreeLlm('조회해줘', 'tool', {
+    config, execImpl: failingExec, quotaCooldownPath: cooldownPath, nowMs: now
+  });
+  assert.strictEqual(result.ok, false);
+  assert.deepStrictEqual(result.attempts.map((a) => a.reason), ['quota_exceeded', 'quota_exceeded']);
+  assert.strictEqual(opencodeCalls, 1);
+  assert.strictEqual(getQuotaCooldownUntil(cooldownPath, 'opencode-ai', now), until);
+  const saved = JSON.parse(fs.readFileSync(cooldownPath, 'utf-8'));
+  assert.strictEqual(saved['opencode-ai'].until, until);
+  assert.strictEqual(saved['opencode-ai'].reason, 'quota_exceeded');
+
+  // Same instant: opencode is skipped without spawning, reason recorded.
+  result = await runFreeLlm('조회해줘', 'tool', {
+    config, execImpl: failingExec, quotaCooldownPath: cooldownPath, nowMs: now + 1000
+  });
+  assert.strictEqual(result.ok, false);
+  assert.deepStrictEqual(result.attempts.map((a) => a.reason), ['quota_exceeded', 'quota_cooldown']);
+  assert.strictEqual(result.attempts[1].cooldownUntil, until);
+  assert.strictEqual(opencodeCalls, 1, 'opencode must not spawn during cooldown');
+
+  // After expiry it runs again and a success clears the cooldown.
+  result = await runFreeLlm('조회해줘', 'tool', {
+    config,
+    quotaCooldownPath: cooldownPath,
+    nowMs: until + 1000,
+    execImpl: async (call) => {
+      if (call.bin.endsWith('/gemini')) return { code: 1, stdout: '', stderr: '429 quota exceeded' };
+      opencodeCalls++;
+      return { code: 0, stdout: JSON.stringify({ type: 'text', part: { text: '복구 결과' } }), stderr: '' };
+    }
+  });
+  assert.strictEqual(result.ok, true);
+  assert.strictEqual(result.engine, 'opencode-ai');
+  assert.strictEqual(opencodeCalls, 2);
+  assert.strictEqual(getQuotaCooldownUntil(cooldownPath, 'opencode-ai', until + 2000), 0);
+
+  // A plain per-minute rate limit gets no cooldown: next call retries.
+  const rateCooldownPath = path.join(tmpDir, 'quota-cooldown-rate.json');
+  let rateCalls = 0;
+  const rateExec = async (call) => {
+    if (call.bin.endsWith('/gemini')) return { code: 1, stdout: '', stderr: '429 quota exceeded' };
+    rateCalls++;
+    return { code: 1, stdout: '429 Too Many Requests: rate limit exceeded', stderr: '' };
+  };
+  result = await runFreeLlm('조회해줘', 'tool', {
+    config, execImpl: rateExec, quotaCooldownPath: rateCooldownPath, nowMs: now
+  });
+  assert.strictEqual(result.attempts[1].reason, 'rate_limited');
+  result = await runFreeLlm('조회해줘', 'tool', {
+    config, execImpl: rateExec, quotaCooldownPath: rateCooldownPath, nowMs: now + 1000
+  });
+  assert.strictEqual(result.attempts[1].reason, 'rate_limited');
+  assert.strictEqual(rateCalls, 2, 'plain rate limit must not be cooled down');
 });
