@@ -1442,6 +1442,9 @@
             if (turn.freeLlmProvider) {
               prev.freeLlmProvider = turn.freeLlmProvider;
             }
+            if (turn.freeLlmMeta) {
+              prev.freeLlmMeta = turn.freeLlmMeta;
+            }
           }
           prev.index = turn.index || prev.index;
           prev.timestamp = turn.timestamp || prev.timestamp;
@@ -1710,6 +1713,9 @@
     if (p === 'groq') return 'Groq';
     if (p === 'openrouter') return 'OpenRouter :free';
     if (p === 'nvidia_nim') return 'NVIDIA NIM';
+    if (p === 'gemini-cli') return 'gemini-cli (무료)';
+    if (p === 'opencode-ai') return 'opencode-ai (무료)';
+    if (p === 'llm_fallback.py') return '무료 LLM 풀';
     return '무료 LLM 풀';
   }
 
@@ -1717,12 +1723,30 @@
     let bodyHtml = '';
 
     if (turn.usedFreeLlm) {
-      const providerLabel = formatFreeLlmProviderLabel(turn.freeLlmProvider);
+      const meta = turn.freeLlmMeta || {};
+      const providerLabel = formatFreeLlmProviderLabel(turn.freeLlmProvider || meta.provider || meta.engine);
+      const metaParts = [];
+      if (meta.engine) metaParts.push(meta.engine);
+      if (meta.model) metaParts.push(meta.model);
+      if (typeof meta.durationMs === 'number') metaParts.push(`${(meta.durationMs / 1000).toFixed(1)}초`);
+      if (typeof meta.handoffTurns === 'number') metaParts.push(`맥락 ${meta.handoffTurns}턴/${meta.handoffChars || 0}자`);
+      if (meta.approvalMode) metaParts.push(`승인 ${meta.approvalMode}`);
+      if (typeof meta.toolCallCount === 'number') metaParts.push(`툴 ${meta.toolCallCount}회`);
+      if (meta.changedFiles) {
+        const cf = meta.changedFiles;
+        const names = [
+          ...(cf.created || []).map((f) => `생성 ${f}`),
+          ...(cf.modified || []).map((f) => `수정 ${f}`),
+          ...(cf.deleted || []).map((f) => `삭제 ${f}`)
+        ];
+        if (names.length) metaParts.push(names.slice(0, 5).join(', ') + (names.length > 5 ? ` 외 ${names.length - 5}건` : ''));
+      }
+      if (meta.fallback) metaParts.push('agy 폴백');
       bodyHtml += `
-        <div class="free-llm-banner" title="외부 무료 LLM 풀(llm_fallback.py)을 사용해 수행한 작업입니다.">
+        <div class="free-llm-banner" title="무료 LLM 경로로 처리한 작업입니다 (agy 미호출).">
           <span class="free-llm-icon">🆓</span>
-          <span class="free-llm-label">외부 무료 LLM 사용 작업</span>
-          <span class="free-llm-provider">${escapeHtml(providerLabel)}</span>
+          <span class="free-llm-label">무료 LLM 응답</span>
+          <span class="free-llm-provider">${escapeHtml(providerLabel)}${metaParts.length ? ` · ${escapeHtml(metaParts.join(' · '))}` : ''}</span>
         </div>
       `;
     }
@@ -2421,6 +2445,9 @@
               if (turn.freeLlmProvider) {
                 prevTurn.freeLlmProvider = turn.freeLlmProvider;
               }
+              if (turn.freeLlmMeta) {
+                prevTurn.freeLlmMeta = turn.freeLlmMeta;
+              }
             }
             prevTurn.index = turn.index || prevTurn.index;
             prevTurn.timestamp = turn.timestamp || prevTurn.timestamp;
@@ -3045,17 +3072,39 @@
       });
 
       if (!res.ok) {
-        const errData = await res.json();
+        const errData = await res.json().catch(() => ({}));
         throw new Error(errData.error || `HTTP ${res.status}`);
       }
+      const sendData = await res.json().catch(() => ({}));
       userOverrodeModelForCid = null;
+      if (sendData.bridge === 'free-llm' && sendData.turn) {
+        // Free-path replies never enter the agy transcript, so no SSE turn
+        // will arrive: render the returned turn directly (the optimistic
+        // user turn is already on screen, so only the assistant is added).
+        const typingEl = chatHistory.querySelector('.typing-msg');
+        if (typingEl) typingEl.remove();
+        if (currentSession) {
+          currentSession.isRunning = false;
+          currentSession.status = 'CASCADE_RUN_STATUS_IDLE';
+        }
+        appendTurn(sendData.turn);
+        scrollToBottom(true);
+      } else if (sendData.freeLlm && sendData.freeLlm.fallback) {
+        showToast('무료 LLM 실패로 agy에 전달했습니다.');
+      }
     } catch (err) {
       const msg = err && err.message ? err.message : '';
       if (msg && (msg.includes('not found') || msg.includes('No conversation'))) {
         alert(`세션을 찾을 수 없습니다: ${msg}\n세션 목록을 새로고침합니다.`);
         fetchSessions();
-      } else if (msg && /5-hour|usage limit|quota|rate limit|exhausted/i.test(msg)) {
-        showToast('5시간 사용량 한도에 도달했습니다. 다른 모델을 선택해 주세요.');
+      } else if (msg && /5-hour|usage limit|quota|rate limit|exhausted|쿼터|레이트리밋/i.test(msg)) {
+        const typingEl = chatHistory.querySelector('.typing-msg');
+        if (typingEl) typingEl.remove();
+        if (currentSession) {
+          currentSession.isRunning = false;
+          currentSession.status = 'CASCADE_RUN_STATUS_IDLE';
+        }
+        showToast(msg);
         if (typeof openModelPicker === 'function') {
           openModelPicker();
         }

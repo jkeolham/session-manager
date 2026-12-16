@@ -3,10 +3,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { execSync, execFileSync, execFile } from 'node:child_process';
+import { execSync, execFileSync, execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { StringDecoder } from 'node:string_decoder';
 import { createRequire } from 'node:module';
+import { randomUUID } from 'node:crypto';
 
 const require = createRequire(import.meta.url);
 const __filename = fileURLToPath(import.meta.url);
@@ -20,7 +21,27 @@ const execFileAsync = promisify(execFile);
 const TELEMETRY_COLLECTOR_PY = path.join(__dirname, 'telemetry_collector.py');
 const GLOBAL_MODEL_OVERRIDE_PATH = path.join(__dirname, 'data', 'global_model_override.json');
 const SESSION_FREE_LLM_PREFS_PATH = path.join(__dirname, 'data', 'session_free_llm_prefs.json');
-const FREE_LLM_SYSTEM_DIRECTIVE = '[시스템 지침: 이 세션은 무료 LLM 우선 사용이 설정되어 있습니다. 단순 요약·질의응답·초안 생성은 agy 토큰 대신 /home/ttolmany/scripts/reservation-monitor/llm_fallback.py를, 비민감 파일·로그 읽기·상태 조회 같은 툴 작업은 gemini-cli(/home/ttolmany/.npm-global/bin/gemini, --approval-mode plan, HOME=/tmp/gemini-cli-home, free_keys.env GEMINI_API_KEY)와 2순위 폴백 opencode-ai(/home/ttolmany/.npm-global/bin/opencode, --pure --format json, HOME=/tmp/opencode-cli-home, OPENROUTER_API_KEY)를 우선 호출하여 처리하세요.]';
+const FREE_LLM_HISTORY_PATH = path.join(__dirname, 'data', 'free_llm_history.jsonl');
+// Absolute paths / key names are deliberately not embedded in the directive
+// that is sent into an agy conversation; the server-side free runner below
+// owns the concrete binary paths, isolated HOMEs and key loading.
+const FREE_LLM_SYSTEM_DIRECTIVE = '[시스템 지침: 이 세션은 무료 LLM 우선 사용이 설정되어 있습니다. 단순 요약·질의응답·초안 생성은 agy 토큰 대신 llm_fallback.py를, 비민감 파일 읽기·쓰기·편집·명령 실행 같은 툴 작업은 gemini-cli(yolo 모드, 격리 HOME, 작업 디렉터리 한정)와 2순위 폴백 opencode-ai를 우선 호출하여 처리하세요. 비밀번호·결제·외부 발송·민감 설정 변경은 무료 경로로 처리하지 마세요.]';
+const FREE_LLM_HOME_DIR = process.env.HOME || '/home/ttolmany';
+const FREE_LLM_FALLBACK_PY = path.join(FREE_LLM_HOME_DIR, 'scripts/reservation-monitor/llm_fallback.py');
+const FREE_LLM_KEYS_ENV_PATH = path.join(FREE_LLM_HOME_DIR, '.config/jarvis-llm/free_keys.env');
+const GEMINI_CLI_BIN = path.join(FREE_LLM_HOME_DIR, '.npm-global/bin/gemini');
+const GEMINI_CLI_ISOLATED_HOME = '/tmp/gemini-cli-home';
+const OPENCODE_CLI_BIN = path.join(FREE_LLM_HOME_DIR, '.npm-global/bin/opencode');
+const OPENCODE_CLI_ISOLATED_HOME = '/tmp/opencode-cli-home';
+const OPENCODE_CLI_DEFAULT_MODEL = 'openrouter/nvidia/nemotron-3.5-lightning:free';
+const FREE_CLI_DEFAULT_CWD = path.join(FREE_LLM_HOME_DIR, '.gemini/antigravity-cli/scratch/imc-agent');
+const FREE_LLM_FALLBACK_SENTINEL = 'FALLBACK_REQUIRED';
+const FREE_LLM_HANDOFF_MAX_TURNS = 10;
+const FREE_LLM_HANDOFF_MAX_CHARS = 6000;
+const FREE_YOLO_GEMINI_TIMEOUT_MS = 240000;
+const FREE_YOLO_OPENCODE_TIMEOUT_MS = 240000;
+const FREE_YOLO_MAX_CONCURRENT = 2;
+const FREE_YOLO_QUEUE_TIMEOUT_MS = 120000;
 const DASHBOARD_CACHE_TTL_MS = 3000;
 const DASHBOARD_REFRESH_COOLDOWN_MS = 2000;
 const DASHBOARD_ALLOWED_RANGES = new Set(['1h', '6h', '24h']);
@@ -265,6 +286,898 @@ export function captureTmuxPane(sessionName, lines = 300) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Free-LLM-first execution for sessions with preferFreeLlm=true.
+//
+// Ported from the IMC dispatcher 규격
+// (~/.gemini/antigravity-cli/scratch/imc-agent/src/imc/dispatcher.py):
+//   - simple text query  -> llm_fallback.py, then gemini-cli, then opencode-ai
+//   - tool / write       -> gemini-cli (--approval-mode yolo, isolated HOME,
+//                           workdir-confined prompt, 240s, process-group kill)
+//                           then opencode-ai (--pure --auto, edit/bash allowed,
+//                           isolated HOME, 240s); only if both fail does the
+//                           request fall back to agy (once, in /api/send)
+//   - sensitive request  -> never sent to a free engine; agy handles it
+//   - outside-workdir / traversal / sensitive work detected up front, or a
+//     FALLBACK_REQUIRED answer from a CLI (free execution impossible, e.g.
+//     binary/key missing or work outside the confined workdir), is treated
+//     as a free failure -> agy fallback
+// Simple queries keep the read-only engines (gemini plan / opencode deny,
+// 45s/60s) and are never escalated to yolo. Tool/write (yolo) executions are
+// capped at FREE_YOLO_MAX_CONCURRENT with a bounded wait queue; queue
+// timeout is a free failure -> agy fallback. All subprocesses are async
+// (spawn) so the HTTP server
+// stays responsive. Raw stderr / key material is never returned, stored or
+// logged: failures are reduced to a sanitized reason category.
+// ---------------------------------------------------------------------------
+
+// Sensitive work is never sent to a free (yolo) engine: secrets, payment,
+// external sending/posting, security/permission changes. Ambiguous phrasing
+// deliberately lands here (safe side = agy), even at the cost of a false
+// positive on a question *about* e.g. payment.
+const FREE_LLM_SENSITIVE_RE = /(?:\.env\b|free_keys\.env|rclone\.conf|\.ssh|token\.txt|client_secret|credentials|password|passwd|secret|api[_ ]?key|access[_ ]?token|refresh[_ ]?token|private[_ ]?key|비밀번호|패스워드|주민등록|계좌번호|카드번호|개인정보|결제|송금|이체|구매\s*(?:해|하라|하기)|주문\s*(?:해|하라|하기)|외부\s*(?:발송|전송|공개)|(?:메일|이메일|메시지|문자|카톡|카카오톡)[을를]?\s*(?:보내|전송|발송)|(?:게시|포스팅|공개)\s*(?:해|하라|하기)|티스토리\s*(?:발행|게시|포스팅)|보안\s*설정|방화벽|권한\s*(?:변경|부여|수정)|\bsudo\b|\bchmod\b|\bchown\b|git\s+push|배포\s*(?:해|하라|하기)|인증\s*(?:변경|설정\s*변경))/i;
+// Write/execute work: file mutation, code patching, command/test execution,
+// service restart. Checked before the read-only tool pattern so e.g.
+// "파일 삭제해줘" / "npm test 실행해줘" classify as 'write', not 'tool'.
+const FREE_LLM_WRITE_STRONG_RE = /(?:파일[을를이가]?\s*(?:수정|편집|삭제|저장|생성|만들|작성|업로드|이동|복사|덮어)|코드\s*(?:수정|작성|구현|패치)|명령(?:어)?\s*(?:실행|수행)|실행\s*(?:해|하라|하고|시켜)|테스트\s*(?:실행|돌려|해)|\bnpm\s+(?:test|run|install)\b|\bnode\s+\S|\bpython3?\s+\S|\b(?:touch|mkdir|rm|mv|cp|tee|sed|awk)\b|서비스[를을]?\s*(?:재기동|재시작|중지)|(?:재기동|재시작)해|systemctl\s+(?:restart|stop|start|enable|disable)|docker\s+(?:run|restart|stop|start|rm|build)|git\s+(?:add|commit|clone|pull|checkout|merge|rebase)|위키\s*(?:저장|갱신|동기화)|크롤링해)/i;
+// Generic mutation verbs only count as write with a file/code/path context,
+// so plain text work ("문장 수정해줘", "시 만들어줘") stays simple and is
+// never escalated to yolo.
+const FREE_LLM_WRITE_GENERIC_RE = /(?:수정|편집|삭제|생성|저장|패치|구현|고쳐|바꿔|덮어쓰|지워|만들|작성|추가)/;
+const FREE_LLM_WRITE_CONTEXT_RE = /(?:파일|코드|스크립트|디렉터리|폴더|경로|서버|서비스|설정|\/home\/|~\/|\/tmp\/|\.(?:py|js|mjs|ts|sh|json|db|yaml|yml|txt|md)\b)/i;
+const FREE_LLM_TOOL_REQUIRED_RE = /(?:\/home\/|~\/|\bsystemctl\b|\bdocker\b|\brclone\b|\bcurl\b|\bssh\b|\bgit\s+(?:diff|status|log)\b|\bmcp\b|\bgmail\b|파일[을를이가]?\s*(?:읽|확인|열어|보여)|서비스[를을]?\s*확인|카카오톡|단톡방|티스토리|브라우저|\.(?:py|js|mjs|ts|sh|json|db|yaml|yml)\b|\/tmp\/|셸|\bshell\b|\bbash\b|\b(?:uptime|nproc|hostname|whoami)\b|https?:\/\/|검색\s*(?:해|하라|해서)|조회|상태\s*확인|목록\s*(?:확인|조회)|로그\s*(?:확인|조회|읽)|현황\s*(?:조회|확인|요약)|\[첨부 파일\])/i;
+
+export function classifyFreeLlmRequest(text) {
+  const value = typeof text === 'string' ? text : '';
+  if (FREE_LLM_SENSITIVE_RE.test(value)) return 'sensitive';
+  if (FREE_LLM_WRITE_STRONG_RE.test(value)) return 'write';
+  if (FREE_LLM_WRITE_GENERIC_RE.test(value) && FREE_LLM_WRITE_CONTEXT_RE.test(value)) return 'write';
+  if (FREE_LLM_TOOL_REQUIRED_RE.test(value)) return 'tool';
+  return 'simple';
+}
+
+export function isFreeYoloClassification(classification) {
+  return classification === 'tool' || classification === 'write';
+}
+
+// Strip known secret values and common secret-shaped strings from anything
+// that could be returned, stored in history, or shown in the UI banner.
+export function redactFreeLlmSecrets(text, cfg = {}) {
+  let value = String(text || '');
+  for (const [key, raw] of Object.entries(cfg || {})) {
+    const secret = String(raw || '').trim();
+    if (secret.length >= 12 && /(?:KEY|TOKEN|SECRET|PASSWORD)/i.test(key)) {
+      value = value.split(secret).join('[redacted]');
+    }
+  }
+  return value
+    .replace(/\b(?:sk|AIza|ghp|gho|xox[baprs])[-_A-Za-z0-9]{12,}\b/g, '[redacted]')
+    .replace(/((?:api[_ ]?key|access[_ ]?token|password|secret)\s*[:=]\s*)\S+/gi, '$1[redacted]');
+}
+
+// Resolve the confined workdir for a tool/write request. Explicit paths
+// under the user's home pin the workdir to their common ancestor directory;
+// paths outside home (incl. /tmp) or ../ traversal are flagged so the
+// caller falls back to agy instead of running yolo there. With no explicit
+// path the default free-CLI cwd is the workdir.
+export function resolveFreeLlmWorkdir(requestText, defaultCwd, homeDir = FREE_LLM_HOME_DIR) {
+  const text = String(requestText || '').replace(/https?:\/\/\S+/g, ' ');
+  if (/(?:^|[\s"'`(])\.\.\//.test(text)) {
+    return { cwd: defaultCwd, outside: true, reason: 'path_traversal', explicitPaths: [] };
+  }
+  const found = [];
+  const pathRe = /(?<![\w.\-~])((?:~|\/)[A-Za-z0-9._~+\-]+(?:\/[A-Za-z0-9._~+\-]+)*\/?)/g;
+  let match;
+  while ((match = pathRe.exec(text)) !== null) {
+    let candidate = match[1].replace(/[.,;:)\]]+$/, '');
+    if (!candidate || candidate === '/' || candidate === '~') continue;
+    if (/^\/(?:api|health|v1|v2)\//.test(candidate)) continue; // endpoint, not a file
+    if (candidate.startsWith('~/')) candidate = path.join(homeDir, candidate.slice(2));
+    else if (candidate === '~') candidate = homeDir;
+    found.push(candidate);
+  }
+  if (found.length === 0) return { cwd: defaultCwd, outside: false, reason: null, explicitPaths: [] };
+  const home = path.resolve(homeDir);
+  const dirs = [];
+  for (const candidate of found) {
+    const resolved = path.resolve(candidate);
+    if (resolved !== home && !resolved.startsWith(home + path.sep)) {
+      return { cwd: defaultCwd, outside: true, reason: 'outside_workdir', explicitPaths: found };
+    }
+    // Existing file -> its directory; existing dir -> itself; not-yet-created
+    // target -> nearest existing ancestor directory.
+    let dir = resolved;
+    try {
+      if (fs.existsSync(resolved) && !fs.statSync(resolved).isDirectory()) dir = path.dirname(resolved);
+    } catch (e) { dir = path.dirname(resolved); }
+    while (!fs.existsSync(dir) && dir !== home && dir.startsWith(home + path.sep)) {
+      dir = path.dirname(dir);
+    }
+    dirs.push(dir);
+  }
+  let common = dirs[0];
+  for (const dir of dirs.slice(1)) {
+    while (common !== home && dir !== common && !dir.startsWith(common + path.sep)) {
+      common = path.dirname(common);
+    }
+    if (dir === home) common = home;
+  }
+  return { cwd: common, outside: false, reason: null, explicitPaths: found };
+}
+
+// Bounded snapshot of the workdir (relative path -> size/mtime) used to
+// report created/modified/deleted files after a yolo run. Skips VCS/deps
+// and hidden dirs; caps file count so a huge workdir cannot stall the server.
+export function snapshotFreeWorkdir(cwd, { maxFiles = 3000, maxDepth = 6 } = {}) {
+  const entries = new Map();
+  const skip = new Set(['.git', 'node_modules', '.next', '__pycache__', '.cache']);
+  const stack = [{ dir: cwd, depth: 0 }];
+  while (stack.length > 0 && entries.size < maxFiles) {
+    const { dir, depth } = stack.pop();
+    let names = [];
+    try { names = fs.readdirSync(dir).sort(); } catch (e) { continue; }
+    for (const name of names) {
+      if (entries.size >= maxFiles) break;
+      if (skip.has(name) || (depth === 0 && name.startsWith('.'))) continue;
+      const full = path.join(dir, name);
+      let stat;
+      try { stat = fs.lstatSync(full); } catch (e) { continue; }
+      const rel = path.relative(cwd, full);
+      if (stat.isDirectory()) {
+        if (depth < maxDepth) stack.push({ dir: full, depth: depth + 1 });
+      } else {
+        entries.set(rel, { size: stat.size, mtimeMs: Math.round(stat.mtimeMs) });
+      }
+    }
+  }
+  return entries;
+}
+
+export function diffFreeWorkdirSnapshots(before, after, cap = 50) {
+  const created = [];
+  const modified = [];
+  const deleted = [];
+  for (const [rel, meta] of after.entries()) {
+    if (!before.has(rel)) created.push(rel);
+    else {
+      const prev = before.get(rel);
+      if (prev.size !== meta.size || prev.mtimeMs !== meta.mtimeMs) modified.push(rel);
+    }
+  }
+  for (const rel of before.keys()) {
+    if (!after.has(rel)) deleted.push(rel);
+  }
+  const sortCap = (list) => list.sort().slice(0, cap);
+  return { created: sortCap(created), modified: sortCap(modified), deleted: sortCap(deleted) };
+}
+
+// Concurrency cap + bounded wait queue for yolo executions, so several
+// sessions cannot launch auto-approved CLIs at once and stall the host.
+// acquire() resolves to a release function, or null on queue timeout.
+export class FreeYoloLimiter {
+  constructor(maxConcurrent = FREE_YOLO_MAX_CONCURRENT, queueTimeoutMs = FREE_YOLO_QUEUE_TIMEOUT_MS) {
+    this.maxConcurrent = Math.max(1, maxConcurrent);
+    this.queueTimeoutMs = queueTimeoutMs;
+    this.active = 0;
+    this.queue = [];
+  }
+  acquire(timeoutMs = this.queueTimeoutMs) {
+    if (this.active < this.maxConcurrent) {
+      this.active++;
+      return Promise.resolve(() => this.release());
+    }
+    return new Promise((resolve) => {
+      const waiter = { resolve, timer: null };
+      waiter.timer = setTimeout(() => {
+        const idx = this.queue.indexOf(waiter);
+        if (idx >= 0) this.queue.splice(idx, 1);
+        resolve(null);
+      }, Math.max(0, timeoutMs));
+      this.queue.push(waiter);
+    });
+  }
+  release() {
+    const next = this.queue.shift();
+    if (next) {
+      clearTimeout(next.timer);
+      next.resolve(() => this.release());
+      return;
+    }
+    this.active = Math.max(0, this.active - 1);
+  }
+}
+
+const defaultFreeYoloLimiter = new FreeYoloLimiter();
+
+export function stripFreeLlmDirective(text) {
+  return String(text || '').replace(/^\[시스템 지침:[^\]]*\]\s*/, '').trim();
+}
+
+// Returns a sanitized failure category, or null when the text looks like a
+// real answer. Quota/auth phrasing only counts near the start or in a short
+// reply, so a long answer *about* 429/quota is not misread as a failure.
+export function freeLlmFailureReason(text) {
+  const value = typeof text === 'string' ? text.trim() : '';
+  if (!value) return 'empty_response';
+  if (value.includes(FREE_LLM_FALLBACK_SENTINEL)) return 'fallback_required';
+  const head = value.slice(0, 300);
+  const probe = value.length <= 2000 ? value : head;
+  if (/(?:\b429\b[^\n]{0,80}(?:quota|rate|limit|exceed|exhaust|too many)|RESOURCE_EXHAUSTED|Individual quota reached|quota\s+(?:exceeded|exhausted|reached)|rate limit\s+(?:exceeded|reached)|쿼터[^\n]{0,30}(?:소진|초과|도달)|사용량 한도[^\n]{0,20}(?:도달|초과))/i.test(probe)) {
+    return 'quota_or_rate_limit';
+  }
+  if (/(?:invalid api key|api key\s+(?:is\s+)?(?:invalid|missing|not valid)|unauthorized|authentication\s+(?:failed|error)|인증[^\n]{0,20}(?:실패|오류|만료)|자격 증명[^\n]{0,20}(?:실패|오류))/i.test(probe)) {
+    return 'auth_error';
+  }
+  return null;
+}
+
+export function isQuotaErrorText(text) {
+  return /(?:\b429\b|quota|RESOURCE_EXHAUSTED|rate limit|usage limit|5-hour|한도[^\n]{0,20}(?:도달|초과)|쿼터[^\n]{0,30}(?:소진|초과|도달))/i.test(String(text || ''));
+}
+
+export function buildHandoffFromTurns(turns, options = {}) {
+  const maxTurns = Number(options.maxTurns) > 0 ? Number(options.maxTurns) : FREE_LLM_HANDOFF_MAX_TURNS;
+  const maxChars = Number(options.maxChars) > 0 ? Number(options.maxChars) : FREE_LLM_HANDOFF_MAX_CHARS;
+  const entries = (Array.isArray(turns) ? turns : [])
+    .filter((t) => t && (t.role === 'user' || t.role === 'assistant') && !t.isCompactionCheckpoint)
+    .map((t) => ({
+      role: t.role,
+      content: t.role === 'user' ? stripFreeLlmDirective(t.content) : String(t.content || '').trim()
+    }))
+    .filter((t) => t.content)
+    .slice(-maxTurns);
+
+  const format = (list) => list
+    .map((t) => `${t.role === 'user' ? '사용자' : '어시스턴트'}: ${t.content}`)
+    .join('\n\n');
+
+  let selected = [...entries];
+  let text = format(selected);
+  while (text.length > maxChars && selected.length > 1) {
+    selected = selected.slice(1);
+    text = format(selected);
+  }
+  if (text.length > maxChars && selected.length === 1) {
+    const label = `${selected[0].role === 'user' ? '사용자' : '어시스턴트'}: `;
+    const marker = '…(앞부분 생략) ';
+    const keep = Math.max(0, maxChars - label.length - marker.length);
+    text = label + marker + selected[0].content.slice(-keep);
+  }
+  return { text, turns: selected.length, chars: text.length };
+}
+
+export function buildFreeLlmPrompt(handoffText, userText) {
+  return handoffText
+    ? `[Handoff Context]\n${handoffText}\n\n[User Request]\n${userText}`
+    : `[Handoff Context]\n\n[User Request]\n${userText}`;
+}
+
+function loadFreeKeysEnv(envPath = FREE_LLM_KEYS_ENV_PATH) {
+  const values = {};
+  try {
+    if (fs.existsSync(envPath)) {
+      for (const rawLine of fs.readFileSync(envPath, 'utf-8').split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith('#') || !line.includes('=')) continue;
+        const idx = line.indexOf('=');
+        const key = line.slice(0, idx).trim();
+        const val = line.slice(idx + 1).trim().replace(/^["']|["']$/g, '');
+        if (key) values[key] = val;
+      }
+    }
+  } catch (e) {}
+  for (const key of ['USE_FREE_LLM', 'GEMINI_API_KEY', 'GEMINI_MODEL', 'GROQ_API_KEY', 'GROQ_MODEL', 'OPENROUTER_API_KEY', 'OPENROUTER_MODEL', 'OPENCODE_OPENROUTER_MODEL', 'NVIDIA_NIM_API_KEY', 'NVIDIA_NIM_MODEL']) {
+    if (process.env[key]) values[key] = process.env[key];
+  }
+  return values;
+}
+
+function isFreeLlmEnabled(cfg) {
+  return ['1', 'true', 'yes', 'on'].includes(String(cfg?.USE_FREE_LLM || 'false').trim().toLowerCase());
+}
+
+// Async subprocess runner: resolves (never rejects for spawn/timeout/exit
+// failures) with capped stdout/stderr so a runaway CLI cannot OOM the server.
+export function runFreeSubprocess({ bin, args = [], cwd, env, input = null, timeoutMs = 60000, maxStdoutBytes = 4 * 1024 * 1024, maxStderrBytes = 256 * 1024 }) {
+  return new Promise((resolve) => {
+    let child;
+    try {
+      // detached: own process group, so a timeout can kill the whole tree
+      // (CLI + any shell/test children it spawned), leaving nothing behind.
+      child = spawn(bin, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
+    } catch (err) {
+      resolve({ code: null, stdout: '', stderr: '', timedOut: false, spawnError: true });
+      return;
+    }
+    let stdout = '';
+    let stderr = '';
+    let stdoutBytes = 0;
+    let timedOut = false;
+    let outputTooLarge = false;
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+    const killTree = () => {
+      try { process.kill(-child.pid, 'SIGKILL'); } catch (e) {
+        try { child.kill('SIGKILL'); } catch (e2) {}
+      }
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killTree();
+    }, timeoutMs);
+    child.stdout.on('data', (chunk) => {
+      stdoutBytes += chunk.length;
+      if (stdoutBytes > maxStdoutBytes) {
+        outputTooLarge = true;
+        killTree();
+        return;
+      }
+      stdout += chunk.toString('utf-8');
+    });
+    child.stderr.on('data', (chunk) => {
+      if (stderr.length < maxStderrBytes) stderr += chunk.toString('utf-8').slice(0, maxStderrBytes - stderr.length);
+    });
+    child.on('error', () => finish({ code: null, stdout, stderr, timedOut, spawnError: true, outputTooLarge }));
+    child.on('close', (code) => finish({ code, stdout, stderr, timedOut, spawnError: false, outputTooLarge }));
+    try {
+      if (input !== null && input !== undefined) child.stdin.write(String(input));
+      child.stdin.end();
+    } catch (e) {}
+  });
+}
+
+function freeEngineFailure(reason) {
+  return Object.assign(new Error(reason), { reason });
+}
+
+function reasonFromProcessResult(result) {
+  if (result.timedOut) return 'timeout';
+  if (result.spawnError) return 'engine_unavailable';
+  if (result.outputTooLarge) return 'output_too_large';
+  return freeLlmFailureReason(result.stderr) || freeLlmFailureReason(result.stdout) || 'exit_nonzero';
+}
+
+const LLM_FALLBACK_PROVIDER_MODELS = {
+  gemini: ['GEMINI_MODEL', 'gemini-3.5-flash-lite'],
+  groq: ['GROQ_MODEL', 'qwen/qwen3.8-27b'],
+  openrouter: ['OPENROUTER_MODEL', 'nvidia/nemotron-3.5-lightning:free'],
+  nvidia_nim: ['NVIDIA_NIM_MODEL', 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning']
+};
+
+export async function runFreeLlm(prompt, classification = 'simple', deps = {}) {
+  const startedAt = Date.now();
+  const attempts = [];
+  if (classification === 'sensitive') {
+    return { ok: false, reason: 'sensitive_skip', durationMs: 0, attempts };
+  }
+  const cfg = deps.config || loadFreeKeysEnv(deps.envPath || FREE_LLM_KEYS_ENV_PATH);
+  if (!isFreeLlmEnabled(cfg)) {
+    return { ok: false, reason: 'free_llm_disabled', durationMs: Date.now() - startedAt, attempts };
+  }
+  const execImpl = deps.execImpl || runFreeSubprocess;
+  const usingRealExec = !deps.execImpl;
+  const yolo = isFreeYoloClassification(classification);
+  const defaultCwd = fs.existsSync(FREE_CLI_DEFAULT_CWD) ? FREE_CLI_DEFAULT_CWD : __dirname;
+  const workdirInfo = deps.cwd
+    ? { cwd: deps.cwd, outside: false, reason: null, explicitPaths: [] }
+    : resolveFreeLlmWorkdir(deps.requestText || prompt, defaultCwd, deps.homeDir || FREE_LLM_HOME_DIR);
+  const cwd = workdirInfo.cwd;
+  const emptyChanges = { created: [], modified: [], deleted: [] };
+  if (yolo && workdirInfo.outside) {
+    // Guardrail: never run auto-approved tools on paths outside the
+    // confined workdir (or via ../ traversal) — agy fallback instead.
+    return {
+      ok: false, reason: workdirInfo.reason || 'outside_workdir',
+      durationMs: Date.now() - startedAt, attempts,
+      approvalMode: null, workdir: cwd, toolCallCount: null, changedFiles: emptyChanges
+    };
+  }
+  const timeouts = {
+    llmFallbackMs: 135000,
+    geminiMs: yolo ? FREE_YOLO_GEMINI_TIMEOUT_MS : 45000,
+    opencodeMs: yolo ? FREE_YOLO_OPENCODE_TIMEOUT_MS : 60000,
+    ...(deps.timeouts || {})
+  };
+  const baseEnv = {
+    PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin',
+    LANG: process.env.LANG || 'C.UTF-8',
+    LC_ALL: process.env.LC_ALL || process.env.LANG || 'C.UTF-8'
+  };
+  const readonlyPrompt = '다음 요청을 읽기 전용(plan) 모드에서 한국어로 간결하고 정확하게 처리하라. '
+    + '파일 수정·생성·삭제, 코드 구현·패치, 위키 저장, 서비스 재시작, 외부 발송 등 쓰기·실행 작업이거나 '
+    + `전용 agy 도메인 세션 위임이 필요한 작업이면 절대 처리했다고 답하지 말고 정확히 "${FREE_LLM_FALLBACK_SENTINEL}" 한 단어만 출력하라.\n\n`
+    + prompt;
+  // Tool/write requests run auto-approved (yolo), so the prompt hard-confines
+  // them to the workdir and keeps the sentinel for anything that must not
+  // run free: outside-workdir paths, secrets, payment, external sending,
+  // security/permission changes, or a missing binary/key environment.
+  const yoloPrompt = '다음 요청을 한국어로 간결하고 정확하게 실제로 수행하라. 파일 읽기·쓰기·편집과 명령 실행이 허용된다.\n'
+    + `[작업 디렉터리 한정] 작업 디렉터리는 ${cwd} 이다. 이 디렉터리 안에서만 파일을 만들거나 수정·삭제하고 명령을 실행하라. `
+    + '작업 디렉터리 밖의 경로를 조작·삭제해야 하거나, 비밀번호·토큰·결제·외부 발송·민감 설정 변경이 필요하거나, '
+    + `실행 환경(바이너리·키)이 없어 수행할 수 없으면 절대 처리했다고 답하지 말고 정확히 "${FREE_LLM_FALLBACK_SENTINEL}" 한 단어만 출력하라. `
+    + '비밀값은 출력·기록하지 마라. 수행 후 무엇을 만들거나 수정·삭제했는지, 실행한 명령과 검증 결과를 짧게 보고하라.\n\n'
+    + prompt;
+  const enginePrompt = yolo ? yoloPrompt : readonlyPrompt;
+
+  async function tryEngine(engine, model, run, approvalMode = null) {
+    const attemptStarted = Date.now();
+    try {
+      const result = await run();
+      result.text = redactFreeLlmSecrets(result.text, cfg);
+      const reason = freeLlmFailureReason(result.text);
+      if (reason) throw freeEngineFailure(reason);
+      attempts.push({
+        engine, model: result.model || model || null, ok: true, reason: null,
+        durationMs: Date.now() - attemptStarted,
+        approvalMode: result.approvalMode || approvalMode,
+        workdir: yolo ? cwd : null,
+        toolCallCount: typeof result.toolCallCount === 'number' ? result.toolCallCount : null
+      });
+      return result;
+    } catch (err) {
+      const reason = err?.reason || 'engine_error';
+      attempts.push({
+        engine, model: model || null, ok: false, reason,
+        durationMs: Date.now() - attemptStarted,
+        approvalMode, workdir: yolo ? cwd : null, toolCallCount: null
+      });
+      return null;
+    }
+  }
+
+  const engines = [];
+
+  if (!yolo) {
+    engines.push(() => tryEngine('llm_fallback.py', null, async () => {
+      const script = deps.llmFallbackPy || FREE_LLM_FALLBACK_PY;
+      if (usingRealExec && !fs.existsSync(script)) throw freeEngineFailure('engine_unavailable');
+      const result = await execImpl({
+        bin: deps.pythonBin || '/usr/bin/python3',
+        args: [script, '--stdin', '--json', '--timeout', '30', '--system',
+          '너는 N100 세션 어시스턴트다. [Handoff Context]는 이전 대화 맥락이고, [User Request]에 한국어로 명확하고 간결하게 답변하라.'],
+        cwd,
+        env: { ...baseEnv, HOME: FREE_LLM_HOME_DIR, USE_FREE_LLM: cfg.USE_FREE_LLM },
+        input: prompt,
+        timeoutMs: timeouts.llmFallbackMs
+      });
+      let data = null;
+      try { data = JSON.parse(String(result.stdout || '').trim()); } catch (e) {}
+      if (!data || data.ok !== true || !String(data.text || '').trim()) {
+        const errText = Array.isArray(data?.errors) ? data.errors.join(' ') : '';
+        throw freeEngineFailure(
+          (result.timedOut || result.spawnError || result.outputTooLarge)
+            ? reasonFromProcessResult(result)
+            : (freeLlmFailureReason(errText) || (data ? 'empty_response' : reasonFromProcessResult(result)))
+        );
+      }
+      const provider = data.provider || null;
+      const modelSpec = LLM_FALLBACK_PROVIDER_MODELS[provider];
+      const model = modelSpec ? (cfg[modelSpec[0]] || modelSpec[1]) : null;
+      return { text: String(data.text).trim(), engine: 'llm_fallback.py', provider, model };
+    }));
+  }
+
+  engines.push(() => tryEngine('gemini-cli', (cfg.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim(), async () => {
+    const bin = deps.geminiBin || GEMINI_CLI_BIN;
+    if (usingRealExec && !fs.existsSync(bin)) throw freeEngineFailure('engine_unavailable');
+    const apiKey = (cfg.GEMINI_API_KEY || cfg.GOOGLE_API_KEY || '').trim();
+    if (!apiKey) throw freeEngineFailure('auth_missing');
+    const model = (cfg.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim() || 'gemini-3.5-flash-lite';
+    const isolatedHome = deps.geminiHome || GEMINI_CLI_ISOLATED_HOME;
+    fs.mkdirSync(isolatedHome, { recursive: true });
+    const approvalMode = yolo ? 'yolo' : 'plan';
+    const result = await execImpl({
+      bin,
+      args: ['-p', enginePrompt, '-m', model, '--approval-mode', approvalMode, '--skip-trust', '--output-format', 'json'],
+      cwd,
+      env: { ...baseEnv, HOME: isolatedHome, GEMINI_API_KEY: apiKey },
+      input: null,
+      timeoutMs: timeouts.geminiMs
+    });
+    if (result.code !== 0 || !String(result.stdout || '').trim()) {
+      throw freeEngineFailure(reasonFromProcessResult(result));
+    }
+    let data = null;
+    try { data = JSON.parse(String(result.stdout).trim()); } catch (e) {}
+    if (!data) throw freeEngineFailure('parse_failed');
+    const toolCallCount = [data.stats?.tools?.totalCalls, data.stats?.toolCalls, data.toolCallCount]
+      .find((v) => typeof v === 'number') ?? null;
+    return {
+      text: String(data.response || '').trim(), engine: 'gemini-cli', provider: 'gemini-cli', model,
+      approvalMode, toolCallCount
+    };
+  }, yolo ? 'yolo' : 'plan'));
+
+  engines.push(() => tryEngine('opencode-ai', (cfg.OPENCODE_OPENROUTER_MODEL || OPENCODE_CLI_DEFAULT_MODEL).trim(), async () => {
+    const bin = deps.opencodeBin || OPENCODE_CLI_BIN;
+    if (usingRealExec && !fs.existsSync(bin)) throw freeEngineFailure('engine_unavailable');
+    const apiKey = (cfg.OPENROUTER_API_KEY || '').trim();
+    if (!apiKey) throw freeEngineFailure('auth_missing');
+    const model = (cfg.OPENCODE_OPENROUTER_MODEL || OPENCODE_CLI_DEFAULT_MODEL).trim() || OPENCODE_CLI_DEFAULT_MODEL;
+    const isolatedHome = deps.opencodeHome || OPENCODE_CLI_ISOLATED_HOME;
+    fs.mkdirSync(isolatedHome, { recursive: true });
+    const approvalMode = yolo ? 'auto' : 'deny';
+    const result = await execImpl({
+      bin,
+      args: ['run', '--pure', ...(yolo ? ['--auto'] : []), '--format', 'json', '-m', model, '--dir', cwd, enginePrompt],
+      cwd,
+      env: {
+        ...baseEnv,
+        HOME: isolatedHome,
+        OPENROUTER_API_KEY: apiKey,
+        OPENCODE_CONFIG_CONTENT: yolo
+          ? '{"permission":{"edit":"allow","bash":"allow"}}'
+          : '{"permission":{"edit":"deny","bash":"deny"}}'
+      },
+      input: null,
+      timeoutMs: timeouts.opencodeMs
+    });
+    if (result.code !== 0 || !String(result.stdout || '').trim()) {
+      throw freeEngineFailure(reasonFromProcessResult(result));
+    }
+    const chunks = [];
+    let toolCallCount = 0;
+    for (const line of String(result.stdout).split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      let event = null;
+      try { event = JSON.parse(trimmed); } catch (e) { continue; }
+      if (event?.type === 'error') {
+        throw freeEngineFailure(freeLlmFailureReason(JSON.stringify(event)) || 'exit_nonzero');
+      }
+      if (event?.type === 'text') {
+        const partText = event.part?.text || '';
+        if (String(partText).trim()) chunks.push(String(partText).trim());
+      }
+      if (event?.type === 'tool_use' || event?.part?.type === 'tool') toolCallCount++;
+    }
+    return {
+      text: chunks.join('\n').trim(), engine: 'opencode-ai', provider: 'opencode-ai', model,
+      approvalMode, toolCallCount
+    };
+  }, yolo ? 'auto' : 'deny'));
+
+  let releaseYoloSlot = null;
+  if (yolo) {
+    const limiter = deps.yoloLimiter || defaultFreeYoloLimiter;
+    releaseYoloSlot = await limiter.acquire(
+      typeof deps.yoloQueueTimeoutMs === 'number' ? deps.yoloQueueTimeoutMs : undefined
+    );
+    if (!releaseYoloSlot) {
+      return {
+        ok: false, reason: 'yolo_queue_timeout', durationMs: Date.now() - startedAt, attempts,
+        approvalMode: null, workdir: cwd, toolCallCount: null, changedFiles: emptyChanges
+      };
+    }
+  }
+  const beforeSnapshot = yolo ? snapshotFreeWorkdir(cwd) : null;
+  const changedFilesNow = () => (yolo
+    ? diffFreeWorkdirSnapshots(beforeSnapshot, snapshotFreeWorkdir(cwd))
+    : emptyChanges);
+  try {
+    for (const runEngine of engines) {
+      const result = await runEngine();
+      if (result) {
+        return {
+          ok: true, ...result, durationMs: Date.now() - startedAt, attempts,
+          approvalMode: result.approvalMode || null,
+          workdir: yolo ? cwd : null,
+          toolCallCount: typeof result.toolCallCount === 'number' ? result.toolCallCount : null,
+          changedFiles: changedFilesNow()
+        };
+      }
+    }
+    const lastReason = attempts.length > 0 ? attempts[attempts.length - 1].reason : 'free_llm_failed';
+    return {
+      ok: false, reason: lastReason || 'free_llm_failed',
+      durationMs: Date.now() - startedAt, attempts,
+      approvalMode: attempts.length > 0 ? attempts[attempts.length - 1].approvalMode : null,
+      workdir: yolo ? cwd : null, toolCallCount: null, changedFiles: changedFilesNow()
+    };
+  } finally {
+    if (releaseYoloSlot) releaseYoloSlot();
+  }
+}
+
+// --- session-manager-owned free-LLM history (never writes the agy DB) -------
+
+export function readFreeLlmHistory(historyPath = FREE_LLM_HISTORY_PATH) {
+  try {
+    if (!fs.existsSync(historyPath)) return [];
+    const seen = new Set();
+    const entries = [];
+    for (const line of fs.readFileSync(historyPath, 'utf-8').split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      try {
+        const entry = JSON.parse(line);
+        if (!entry || typeof entry !== 'object') continue;
+        if (entry.id) {
+          if (seen.has(entry.id)) continue;
+          seen.add(entry.id);
+        }
+        entries.push(entry);
+      } catch (e) {}
+    }
+    return entries;
+  } catch (e) {
+    return [];
+  }
+}
+
+export function appendFreeLlmHistory(entry, historyPath = FREE_LLM_HISTORY_PATH) {
+  fs.mkdirSync(path.dirname(historyPath), { recursive: true });
+  fs.appendFileSync(historyPath, JSON.stringify(entry) + '\n', { encoding: 'utf-8', mode: 0o600 });
+  try { fs.chmodSync(historyPath, 0o600); } catch (e) {}
+  // Keep the store bounded: retain the most recent 500 entries.
+  try {
+    const lines = fs.readFileSync(historyPath, 'utf-8').split(/\r?\n/).filter((l) => l.trim());
+    if (lines.length > 1000) {
+      const tmpPath = `${historyPath}.tmp.${process.pid}`;
+      fs.writeFileSync(tmpPath, lines.slice(-500).join('\n') + '\n', { encoding: 'utf-8', mode: 0o600 });
+      fs.renameSync(tmpPath, historyPath);
+      try { fs.chmodSync(historyPath, 0o600); } catch (e) {}
+    }
+  } catch (e) {}
+  return entry;
+}
+
+function freeEntryMatches(entry, key, cid, session) {
+  if (!entry) return false;
+  if (key && entry.key === key) return true;
+  if (cid && entry.cid === cid) return true;
+  if (session && !entry.cid && entry.session === session) return true;
+  return false;
+}
+
+export function freeHistoryEntriesFor(entries, key, cid, session) {
+  return (Array.isArray(entries) ? entries : [])
+    .filter((e) => freeEntryMatches(e, key, cid, session))
+    .sort((a, b) => (Number(a.timestamp) || 0) - (Number(b.timestamp) || 0));
+}
+
+export function freeHistoryToTurns(entries) {
+  const turns = [];
+  for (const entry of (Array.isArray(entries) ? entries : [])) {
+    if (!entry || entry.status !== 'success' || !String(entry.responseText || '').trim()) continue;
+    const ts = Number(entry.timestamp) || Date.now();
+    const iso = new Date(ts).toISOString();
+    const meta = {
+      engine: entry.engine || null,
+      model: entry.model || null,
+      provider: entry.provider || null,
+      durationMs: typeof entry.durationMs === 'number' ? entry.durationMs : null,
+      handoffTurns: entry.handoff?.turns ?? null,
+      handoffChars: entry.handoff?.chars ?? null,
+      fallback: false,
+      classification: entry.classification || null,
+      approvalMode: entry.approvalMode || null,
+      workdir: entry.workdir || null,
+      toolCallCount: typeof entry.toolCallCount === 'number' ? entry.toolCallCount : null,
+      changedFiles: entry.changedFiles || null,
+      attempts: Array.isArray(entry.attempts) ? entry.attempts : []
+    };
+    turns.push({
+      index: ts,
+      role: 'user',
+      content: String(entry.requestText || ''),
+      attachments: [],
+      timestamp: iso,
+      isFreeLlmRequest: true,
+      freeLlmMeta: meta
+    });
+    turns.push({
+      index: ts + 1,
+      role: 'assistant',
+      content: String(entry.responseText).trim(),
+      toolCalls: [],
+      thinking: null,
+      timestamp: iso,
+      usedFreeLlm: true,
+      freeLlmProvider: entry.provider || entry.engine || null,
+      freeLlmMeta: meta
+    });
+  }
+  return turns;
+}
+
+// Insert free turns into the agy transcript by timestamp without reordering
+// existing agy turns. With no free turns the original array is returned as-is.
+export function mergeFreeTurnsIntoTranscript(baseTurns, freeTurns) {
+  const base = Array.isArray(baseTurns) ? baseTurns : [];
+  if (!Array.isArray(freeTurns) || freeTurns.length === 0) return base;
+  const merged = [...base];
+  for (const turn of freeTurns) {
+    const turnTs = Date.parse(turn.timestamp || '');
+    let insertAt = merged.length;
+    if (Number.isFinite(turnTs)) {
+      for (let i = 0; i < merged.length; i++) {
+        const existingTs = Date.parse(merged[i]?.timestamp || '');
+        if (Number.isFinite(existingTs) && existingTs > turnTs) {
+          insertAt = i;
+          break;
+        }
+      }
+    }
+    merged.splice(insertAt, 0, turn);
+  }
+  return merged;
+}
+
+export function collectFreeLlmHandoff({ cid = null, session = null, key = null, historyPath = FREE_LLM_HISTORY_PATH, transcriptPath = undefined } = {}) {
+  let transcriptTurns = [];
+  let error = null;
+  let source = 'none';
+  try {
+    const tPath = transcriptPath !== undefined ? transcriptPath : resolveTranscriptPath(cid, session);
+    if (tPath && fs.existsSync(tPath)) {
+      const parsed = parseTranscriptFile(tPath, 60);
+      transcriptTurns = Array.isArray(parsed?.turns) ? parsed.turns : [];
+      if (transcriptTurns.length > 0) source = 'transcript';
+      else error = 'transcript_empty';
+    } else {
+      error = 'transcript_not_found';
+    }
+  } catch (e) {
+    error = 'transcript_parse_failed';
+  }
+
+  let freeTurns = [];
+  try {
+    const entries = freeHistoryEntriesFor(readFreeLlmHistory(historyPath), key, cid, session);
+    freeTurns = freeHistoryToTurns(entries);
+  } catch (e) {
+    if (!error) error = 'free_history_read_failed';
+  }
+  if (freeTurns.length > 0) {
+    source = source === 'transcript' ? 'transcript+free_history' : 'free_history';
+    if (error === 'transcript_not_found' || error === 'transcript_empty') error = null;
+  }
+
+  const merged = mergeFreeTurnsIntoTranscript(transcriptTurns, freeTurns);
+  const handoff = buildHandoffFromTurns(merged);
+  if (handoff.turns === 0 && !error) error = 'handoff_empty';
+  return { ...handoff, source, error };
+}
+
+function readGlobalModelOverride() {
+  try {
+    if (fs.existsSync(GLOBAL_MODEL_OVERRIDE_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(GLOBAL_MODEL_OVERRIDE_PATH, 'utf-8'));
+      if (parsed && typeof parsed === 'object' && parsed.model) {
+        return parsed;
+      }
+    }
+  } catch (e) {}
+  return null;
+}
+
+function readSessionFreeLlmPrefs(prefsPath = SESSION_FREE_LLM_PREFS_PATH) {
+  try {
+    if (fs.existsSync(prefsPath)) {
+      const parsed = JSON.parse(fs.readFileSync(prefsPath, 'utf-8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed;
+      }
+    }
+  } catch (e) {}
+  return {};
+}
+
+function writeSessionFreeLlmPrefs(prefs, prefsPath = SESSION_FREE_LLM_PREFS_PATH) {
+  fs.mkdirSync(path.dirname(prefsPath), { recursive: true });
+  const tmpPath = `${prefsPath}.tmp.${process.pid}`;
+  fs.writeFileSync(tmpPath, JSON.stringify(prefs, null, 2) + '\n', 'utf-8');
+  fs.renameSync(tmpPath, prefsPath);
+}
+
+function resolveSessionPrefKey(cid, session) {
+  const cleanCid = typeof cid === 'string' ? cid.trim() : '';
+  const cleanSession = typeof session === 'string' ? session.trim() : '';
+  if (cleanCid && cleanCid.length > 10) return cleanCid;
+  const rawId = cleanCid || (cleanSession && (cleanSession.startsWith('rc_') || cleanSession.startsWith('agy_'))
+    ? cleanSession.replace(/^(rc_|agy_)/, '')
+    : '');
+  if (rawId) {
+    const fullCid = rawId.length > 10 ? rawId : findFullCidByPrefix(rawId);
+    if (fullCid) return fullCid;
+  }
+  return cleanSession || cleanCid || null;
+}
+
+function isSessionFreeLlmPreferred(cid, session, prefs = null, prefsPath = SESSION_FREE_LLM_PREFS_PATH) {
+  const key = resolveSessionPrefKey(cid, session);
+  if (!key) return false;
+  const map = prefs || readSessionFreeLlmPrefs(prefsPath);
+  return map[key] === true;
+}
+
+// Slash commands (/help, /model ...) bypass the free path untouched, but a
+// request that merely starts with an absolute file path is not a command.
+export function isSlashCommandText(text) {
+  const value = String(text || '');
+  if (/^\/(?:home|tmp|etc|var|usr|opt|root)\//.test(value)) return false;
+  return /^\/[A-Za-z][A-Za-z0-9_-]*(?:\s|$)/.test(value);
+}
+
+export function applyFreeLlmDirective(text, preferFreeLlm) {
+  if (!preferFreeLlm || !text) return text;
+  if (isSlashCommandText(text)) return text;
+  if (text.includes(FREE_LLM_SYSTEM_DIRECTIVE) || text.includes('llm_fallback.py')) return text;
+  return `${FREE_LLM_SYSTEM_DIRECTIVE}\n\n${text}`;
+}
+
+function getSessionActiveModel(cid) {
+  if (!cid || !/^[0-9a-f]{8}-[0-9a-f-]{27}$/.test(cid)) return null;
+  const override = readGlobalModelOverride();
+  const dbPath = path.join(os.homedir(), '.gemini/antigravity-cli/conversations', `${cid}.db`);
+  if (!fs.existsSync(dbPath)) return override?.model || null;
+  try {
+    if (override && override.updatedAt) {
+      const st = fs.statSync(dbPath);
+      if (st.mtimeMs <= Number(override.updatedAt)) {
+        return override.model;
+      }
+    }
+  } catch (e) {}
+  try {
+    const { DatabaseSync } = require('node:sqlite');
+    const db = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      const rows = db.prepare('SELECT * FROM gen_metadata ORDER BY rowid DESC LIMIT 20').all();
+      for (const row of rows) {
+        for (const val of Object.values(row)) {
+          if (val === null || val === undefined) continue;
+          const str = (val instanceof Uint8Array || Buffer.isBuffer(val))
+            ? Buffer.from(val.buffer, val.byteOffset, val.byteLength).toString('latin1')
+            : String(val);
+          const matches = str.match(/MODEL_PLACEHOLDER_M\d+|MODEL_OPENAI_[A-Z0-9_]+/g);
+          if (matches && matches.length > 0) {
+            return matches[matches.length - 1];
+          }
+        }
+      }
+    } finally {
+      db.close();
+    }
+  } catch (e) {}
+  return override?.model || null;
+}
+
+function mergeTrajectoryErrors(parsed, errors, limit = 100, before = null) {
+  if (!Array.isArray(errors) || errors.length === 0) return parsed;
+  const baseTurns = Array.isArray(parsed?.turns) ? [...parsed.turns] : [];
+  const existingIdx = new Set(baseTurns.map(t => t.index));
+  const minLoadedIdx = baseTurns.length > 0 ? baseTurns[0].index : null;
+
+  let added = 0;
+  for (const errTurn of errors) {
+    if (!errTurn || typeof errTurn.index !== 'number') continue;
+    if (existingIdx.has(errTurn.index)) continue;
+    if (before !== null && !Number.isNaN(before) && errTurn.index >= before) continue;
+    if (parsed?.hasEarlier && minLoadedIdx !== null && errTurn.index < minLoadedIdx) continue;
+    baseTurns.push(errTurn);
+    existingIdx.add(errTurn.index);
+    added++;
+  }
+
+  if (added === 0) return parsed;
+  baseTurns.sort((a, b) => (Number(a.index) || 0) - (Number(b.index) || 0));
+
+  const trimmed = (limit && baseTurns.length > limit) ? baseTurns.slice(baseTurns.length - limit) : baseTurns;
+  return {
+    ...parsed,
+    turns: trimmed,
+    totalCount: (parsed?.totalCount || 0) + added,
+    earliestIndex: trimmed[0]?.index ?? parsed?.earliestIndex ?? null,
+    latestIndex: trimmed[trimmed.length - 1]?.index ?? parsed?.latestIndex ?? null
+  };
+}
+
 function sendJson(res, statusCode, data) {
   const json = JSON.stringify(data);
   res.writeHead(statusCode, {
@@ -424,6 +1337,18 @@ function getAutomationsData() {
 export function createServer(options = {}) {
   const port = Number(options.port || process.env.PORT || 8789);
   const host = options.bindHost || process.env.BIND_HOST || '0.0.0.0';
+  // Injectable for tests; production uses the session-manager-owned stores
+  // and the real free engines. The agy DB is never written by this path.
+  const freeLlmPrefsPath = options.freeLlmPrefsPath || SESSION_FREE_LLM_PREFS_PATH;
+  const freeLlmHistoryPath = options.freeLlmHistoryPath || FREE_LLM_HISTORY_PATH;
+  const freeLlmRunner = options.freeLlmRunner
+    || ((prompt, classification, ctx) => runFreeLlm(prompt, classification, {
+      ...(options.freeLlmDeps || {}),
+      requestText: ctx?.text || prompt
+    }));
+  const freeLlmCollectHandoff = options.freeLlmCollectHandoff
+    || ((ctx) => collectFreeLlmHandoff({ ...ctx, historyPath: freeLlmHistoryPath }));
+  const tmuxSender = options.tmuxSender || sendTextToTmux;
   const publicDir = path.join(__dirname, 'public');
   const uploadsDir = path.join(__dirname, 'uploads');
   if (!fs.existsSync(uploadsDir)) {
@@ -618,13 +1543,13 @@ export function createServer(options = {}) {
               return;
             }
             const preferFreeLlm = Boolean(data.preferFreeLlm);
-            const prefs = readSessionFreeLlmPrefs();
+            const prefs = readSessionFreeLlmPrefs(freeLlmPrefsPath);
             if (preferFreeLlm) {
               prefs[key] = true;
             } else {
               delete prefs[key];
             }
-            writeSessionFreeLlmPrefs(prefs);
+            writeSessionFreeLlmPrefs(prefs, freeLlmPrefsPath);
             sendJson(res, 200, { ok: true, key, preferFreeLlm });
           } catch (err) {
             sendError(res, 400, err.message);
@@ -1061,7 +1986,7 @@ export function createServer(options = {}) {
           }
         }
 
-        const freeLlmPrefs = readSessionFreeLlmPrefs();
+        const freeLlmPrefs = readSessionFreeLlmPrefs(freeLlmPrefsPath);
         const withFreeLlmPref = (item) => ({
           ...item,
           preferFreeLlm: isSessionFreeLlmPreferred(item?.cid, item?.name, freeLlmPrefs)
@@ -1077,131 +2002,29 @@ export function createServer(options = {}) {
         return;
       }
 
-function readGlobalModelOverride() {
-  try {
-    if (fs.existsSync(GLOBAL_MODEL_OVERRIDE_PATH)) {
-      const parsed = JSON.parse(fs.readFileSync(GLOBAL_MODEL_OVERRIDE_PATH, 'utf-8'));
-      if (parsed && typeof parsed === 'object' && parsed.model) {
-        return parsed;
-      }
-    }
-  } catch (e) {}
-  return null;
-}
-
-function readSessionFreeLlmPrefs() {
-  try {
-    if (fs.existsSync(SESSION_FREE_LLM_PREFS_PATH)) {
-      const parsed = JSON.parse(fs.readFileSync(SESSION_FREE_LLM_PREFS_PATH, 'utf-8'));
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        return parsed;
-      }
-    }
-  } catch (e) {}
-  return {};
-}
-
-function writeSessionFreeLlmPrefs(prefs) {
-  fs.mkdirSync(path.dirname(SESSION_FREE_LLM_PREFS_PATH), { recursive: true });
-  const tmpPath = `${SESSION_FREE_LLM_PREFS_PATH}.tmp.${process.pid}`;
-  fs.writeFileSync(tmpPath, JSON.stringify(prefs, null, 2) + '\n', 'utf-8');
-  fs.renameSync(tmpPath, SESSION_FREE_LLM_PREFS_PATH);
-}
-
-function resolveSessionPrefKey(cid, session) {
-  const cleanCid = typeof cid === 'string' ? cid.trim() : '';
-  const cleanSession = typeof session === 'string' ? session.trim() : '';
-  if (cleanCid && cleanCid.length > 10) return cleanCid;
-  const rawId = cleanCid || (cleanSession && (cleanSession.startsWith('rc_') || cleanSession.startsWith('agy_'))
-    ? cleanSession.replace(/^(rc_|agy_)/, '')
-    : '');
-  if (rawId) {
-    const fullCid = rawId.length > 10 ? rawId : findFullCidByPrefix(rawId);
-    if (fullCid) return fullCid;
-  }
-  return cleanSession || cleanCid || null;
-}
-
-function isSessionFreeLlmPreferred(cid, session, prefs = null) {
-  const key = resolveSessionPrefKey(cid, session);
-  if (!key) return false;
-  const map = prefs || readSessionFreeLlmPrefs();
-  return map[key] === true;
-}
-
-function applyFreeLlmDirective(text, preferFreeLlm) {
-  if (!preferFreeLlm || !text) return text;
-  if (text.startsWith('/')) return text;
-  if (text.includes(FREE_LLM_SYSTEM_DIRECTIVE) || text.includes('llm_fallback.py')) return text;
-  return `${FREE_LLM_SYSTEM_DIRECTIVE}\n\n${text}`;
-}
-
-function getSessionActiveModel(cid) {
-  if (!cid || !/^[0-9a-f]{8}-[0-9a-f-]{27}$/.test(cid)) return null;
-  const override = readGlobalModelOverride();
-  const dbPath = path.join(os.homedir(), '.gemini/antigravity-cli/conversations', `${cid}.db`);
-  if (!fs.existsSync(dbPath)) return override?.model || null;
-  try {
-    if (override && override.updatedAt) {
-      const st = fs.statSync(dbPath);
-      if (st.mtimeMs <= Number(override.updatedAt)) {
-        return override.model;
-      }
-    }
-  } catch (e) {}
-  try {
-    const { DatabaseSync } = require('node:sqlite');
-    const db = new DatabaseSync(dbPath, { readOnly: true });
-    try {
-      const rows = db.prepare('SELECT * FROM gen_metadata ORDER BY rowid DESC LIMIT 20').all();
-      for (const row of rows) {
-        for (const val of Object.values(row)) {
-          if (val === null || val === undefined) continue;
-          const str = (val instanceof Uint8Array || Buffer.isBuffer(val))
-            ? Buffer.from(val.buffer, val.byteOffset, val.byteLength).toString('latin1')
-            : String(val);
-          const matches = str.match(/MODEL_PLACEHOLDER_M\d+|MODEL_OPENAI_[A-Z0-9_]+/g);
-          if (matches && matches.length > 0) {
-            return matches[matches.length - 1];
-          }
+      // 1.9 GET /api/free-llm/history — session-manager-owned free-LLM
+      // attempts (success + agy-fallback) with engine/model/duration/handoff
+      // metadata. The agy DB/transcript is never written by the free path.
+      if (req.method === 'GET' && pathname === '/api/free-llm/history') {
+        const cid = urlObj.searchParams.get('cid');
+        const session = urlObj.searchParams.get('session');
+        if (!cid && !session) {
+          sendError(res, 400, 'Missing cid or session parameter');
+          return;
         }
+        const rawId = cid || (session && (session.startsWith('rc_') || session.startsWith('agy_'))
+          ? session.replace(/^(rc_|agy_)/, '')
+          : '');
+        const resolvedCid = (rawId && rawId.length > 10) ? rawId : (rawId ? findFullCidByPrefix(rawId) : null);
+        const key = resolveSessionPrefKey(resolvedCid || cid, session);
+        const limitRaw = Number(urlObj.searchParams.get('limit')) || 50;
+        const limit = Math.max(1, Math.min(200, limitRaw));
+        const entries = freeHistoryEntriesFor(
+          readFreeLlmHistory(freeLlmHistoryPath), key, resolvedCid || cid, session
+        ).slice(-limit);
+        sendJson(res, 200, { ok: true, session, cid: resolvedCid || cid, entries });
+        return;
       }
-    } finally {
-      db.close();
-    }
-  } catch (e) {}
-  return override?.model || null;
-}
-
-function mergeTrajectoryErrors(parsed, errors, limit = 100, before = null) {
-  if (!Array.isArray(errors) || errors.length === 0) return parsed;
-  const baseTurns = Array.isArray(parsed?.turns) ? [...parsed.turns] : [];
-  const existingIdx = new Set(baseTurns.map(t => t.index));
-  const minLoadedIdx = baseTurns.length > 0 ? baseTurns[0].index : null;
-
-  let added = 0;
-  for (const errTurn of errors) {
-    if (!errTurn || typeof errTurn.index !== 'number') continue;
-    if (existingIdx.has(errTurn.index)) continue;
-    if (before !== null && !Number.isNaN(before) && errTurn.index >= before) continue;
-    if (parsed?.hasEarlier && minLoadedIdx !== null && errTurn.index < minLoadedIdx) continue;
-    baseTurns.push(errTurn);
-    existingIdx.add(errTurn.index);
-    added++;
-  }
-
-  if (added === 0) return parsed;
-  baseTurns.sort((a, b) => (Number(a.index) || 0) - (Number(b.index) || 0));
-
-  const trimmed = (limit && baseTurns.length > limit) ? baseTurns.slice(baseTurns.length - limit) : baseTurns;
-  return {
-    ...parsed,
-    turns: trimmed,
-    totalCount: (parsed?.totalCount || 0) + added,
-    earliestIndex: trimmed[0]?.index ?? parsed?.earliestIndex ?? null,
-    latestIndex: trimmed[trimmed.length - 1]?.index ?? parsed?.latestIndex ?? null
-  };
-}
 
       // 2. GET /api/transcript
       if (req.method === 'GET' && pathname === '/api/transcript') {
@@ -1221,9 +2044,37 @@ function mergeTrajectoryErrors(parsed, errors, limit = 100, before = null) {
           : '');
         const resolvedCid = (rawId && rawId.length > 10) ? rawId : (rawId ? findFullCidByPrefix(rawId) : null);
 
+        const freeKey = resolveSessionPrefKey(resolvedCid || cid, session);
+        const freeEntries = freeHistoryEntriesFor(
+          readFreeLlmHistory(freeLlmHistoryPath), freeKey, resolvedCid || cid, session
+        );
+        const freeTurnsAll = freeHistoryToTurns(freeEntries);
+        // Free turns ride along with the initial view only; an earlier-page
+        // (before=) request must not re-send them or the UI would duplicate.
+        const freeTurns = before === null ? freeTurnsAll : [];
+        const freeLlmAttempts = freeEntries.map((e) => ({
+          id: e.id || null,
+          timestamp: e.timestamp || null,
+          status: e.status || null,
+          engine: e.engine || null,
+          model: e.model || null,
+          provider: e.provider || null,
+          durationMs: typeof e.durationMs === 'number' ? e.durationMs : null,
+          handoff: e.handoff || null,
+          fallback: !!e.fallback,
+          fallbackReason: e.fallbackReason || null,
+          classification: e.classification || null,
+          approvalMode: e.approvalMode || null,
+          workdir: e.workdir || null,
+          toolCallCount: typeof e.toolCallCount === 'number' ? e.toolCallCount : null,
+          changedFiles: e.changedFiles || null,
+          attempts: Array.isArray(e.attempts) ? e.attempts : []
+        }));
+
         const tPath = resolveTranscriptPath(cid, session);
+        let parsed = { turns: [], totalCount: 0, hasEarlier: false, earliestIndex: null, latestIndex: null };
         if (tPath && fs.existsSync(tPath)) {
-          let parsed = parseTranscriptFile(tPath, limit, before);
+          parsed = parseTranscriptFile(tPath, limit, before);
           if (resolvedCid && /^[0-9a-f]{8}-[0-9a-f-]{27}$/.test(resolvedCid)) {
             try {
               const errRes = await daemonBridge.getTrajectoryErrors(resolvedCid);
@@ -1232,20 +2083,26 @@ function mergeTrajectoryErrors(parsed, errors, limit = 100, before = null) {
               }
             } catch (e) {}
           }
-          if (parsed.turns && parsed.turns.length > 0) {
-            const activeModel = resolvedCid ? getSessionActiveModel(resolvedCid) : null;
-            sendJson(res, 200, {
-              session,
-              cid,
-              activeModel,
-              turns: parsed.turns,
-              totalCount: parsed.totalCount,
-              hasEarlier: parsed.hasEarlier,
-              earliestIndex: parsed.earliestIndex,
-              latestIndex: parsed.latestIndex
-            });
-            return;
-          }
+        }
+        if ((parsed.turns && parsed.turns.length > 0) || freeTurns.length > 0) {
+          const activeModel = resolvedCid ? getSessionActiveModel(resolvedCid) : null;
+          const mergedTurns = mergeFreeTurnsIntoTranscript(parsed.turns || [], freeTurns);
+          const cappedTurns = (before === null && mergedTurns.length > limit)
+            ? mergedTurns.slice(mergedTurns.length - limit)
+            : mergedTurns;
+          const firstAgyTurn = cappedTurns.find((t) => !t.isFreeLlmRequest && !t.usedFreeLlm);
+          sendJson(res, 200, {
+            session,
+            cid,
+            activeModel,
+            turns: cappedTurns,
+            totalCount: (parsed.totalCount || 0) + freeTurnsAll.length,
+            hasEarlier: !!parsed.hasEarlier || mergedTurns.length > cappedTurns.length,
+            earliestIndex: firstAgyTurn?.index ?? parsed.earliestIndex ?? cappedTurns[0]?.index ?? null,
+            latestIndex: parsed.latestIndex ?? cappedTurns[cappedTurns.length - 1]?.index ?? null,
+            freeLlmAttempts
+          });
+          return;
         }
 
         // Live terminal fallback for sessions without structured turns (Claude, Codex, shell)
@@ -1258,7 +2115,8 @@ function mergeTrajectoryErrors(parsed, errors, limit = 100, before = null) {
             turns: [],
             totalCount: 0,
             hasEarlier: false,
-            terminalOutput: termOutput
+            terminalOutput: termOutput,
+            freeLlmAttempts
           });
           return;
         }
@@ -1269,7 +2127,8 @@ function mergeTrajectoryErrors(parsed, errors, limit = 100, before = null) {
           turns: [],
           totalCount: 0,
           hasEarlier: false,
-          notFound: true
+          notFound: true,
+          freeLlmAttempts
         });
         return;
       }
@@ -1533,9 +2392,159 @@ function mergeTrajectoryErrors(parsed, errors, limit = 100, before = null) {
             // daemon bridge. Typing into a tmux TUI of the same conversation would
             // start a second copy of it that the dashboard never sees.
             const cid = fullCid || data.cid;
-            const preferFreeLlm = isSessionFreeLlmPreferred(cid, resolvedSession);
+            const isDaemonConversation = !!(cid && /^[0-9a-f]{8}-[0-9a-f-]{27}$/.test(cid));
+            const preferFreeLlm = isSessionFreeLlmPreferred(cid, resolvedSession, null, freeLlmPrefsPath);
+
+            // preferFreeLlm sessions run the free engines first (except slash
+            // commands, which always go to the session untouched). Only a free
+            // failure falls back to agy/tmux, with the existing directive and
+            // the original text — the handoff is never sent to agy.
+            let freeAttempt = null;
+            let freeMetaForResponse = null;
+            if (preferFreeLlm && !isSlashCommandText(text)) {
+              const key = resolveSessionPrefKey(cid, resolvedSession);
+              const classification = classifyFreeLlmRequest(text);
+              let handoff;
+              try {
+                handoff = await freeLlmCollectHandoff({
+                  cid: isDaemonConversation ? cid : null,
+                  session: resolvedSession,
+                  key
+                });
+              } catch (e) {
+                handoff = { text: '', turns: 0, chars: 0, source: 'none', error: 'handoff_failed' };
+              }
+              handoff = {
+                text: typeof handoff?.text === 'string' ? handoff.text : '',
+                turns: Number(handoff?.turns) || 0,
+                chars: Number(handoff?.chars) || (typeof handoff?.text === 'string' ? handoff.text.length : 0),
+                source: handoff?.source || 'none',
+                error: handoff?.error || null
+              };
+              if (handoff.text && FREE_LLM_SENSITIVE_RE.test(handoff.text)) {
+                handoff = { text: '', turns: 0, chars: 0, source: handoff.source, error: 'sensitive_handoff_omitted' };
+              }
+
+              const runStartedAt = Date.now();
+              let result;
+              try {
+                result = await freeLlmRunner(
+                  buildFreeLlmPrompt(handoff.text, text),
+                  classification,
+                  { cid, session: resolvedSession, key, handoff, text }
+                );
+              } catch (err) {
+                result = { ok: false, reason: err?.reason || 'engine_error', attempts: [] };
+              }
+              if (result?.ok) {
+                const failureReason = freeLlmFailureReason(result.text);
+                if (failureReason) result = { ...result, ok: false, reason: failureReason };
+              }
+              const durationMs = typeof result?.durationMs === 'number'
+                ? result.durationMs
+                : Date.now() - runStartedAt;
+              const attempts = (Array.isArray(result?.attempts) ? result.attempts : []).map((a) => ({
+                engine: a?.engine || null,
+                model: a?.model || null,
+                ok: !!a?.ok,
+                reason: a?.reason || null,
+                durationMs: typeof a?.durationMs === 'number' ? a.durationMs : null,
+                approvalMode: a?.approvalMode || null,
+                workdir: a?.workdir || null,
+                toolCallCount: typeof a?.toolCallCount === 'number' ? a.toolCallCount : null
+              }));
+              const entryBase = {
+                id: randomUUID(),
+                timestamp: Date.now(),
+                key,
+                cid: cid || null,
+                session: resolvedSession,
+                requestText: classification === 'sensitive' ? '[민감 요청으로 기록 생략]' : text,
+                classification,
+                handoff: {
+                  turns: handoff.turns,
+                  chars: handoff.chars,
+                  source: handoff.source,
+                  error: handoff.error
+                },
+                attempts,
+                durationMs,
+                approvalMode: result?.approvalMode || null,
+                workdir: result?.workdir || null,
+                toolCallCount: typeof result?.toolCallCount === 'number' ? result.toolCallCount : null,
+                changedFiles: result?.changedFiles || null
+              };
+              const freeMeta = (entry) => ({
+                engine: entry.engine || null,
+                model: entry.model || null,
+                provider: entry.provider || null,
+                durationMs: entry.durationMs,
+                handoff: entry.handoff,
+                fallback: !!entry.fallback,
+                fallbackReason: entry.fallbackReason || null,
+                classification: entry.classification,
+                approvalMode: entry.approvalMode || null,
+                workdir: entry.workdir || null,
+                toolCallCount: typeof entry.toolCallCount === 'number' ? entry.toolCallCount : null,
+                changedFiles: entry.changedFiles || null,
+                attempts: entry.attempts
+              });
+
+              if (result?.ok && String(result.text || '').trim()) {
+                const entry = {
+                  ...entryBase,
+                  status: 'success',
+                  responseText: String(result.text).trim(),
+                  engine: result.engine || null,
+                  model: result.model || null,
+                  provider: result.provider || null,
+                  fallback: false,
+                  fallbackReason: null
+                };
+                let storageError = null;
+                try {
+                  appendFreeLlmHistory(entry, freeLlmHistoryPath);
+                } catch (e) {
+                  storageError = 'history_write_failed';
+                  console.warn('[free-llm] history write failed; response still returned without agy fallback');
+                }
+                const [userTurn, assistantTurn] = freeHistoryToTurns([entry]);
+                sendJson(res, 200, {
+                  ok: true,
+                  bridge: 'free-llm',
+                  session: resolvedSession,
+                  cid,
+                  preferFreeLlm,
+                  responseText: entry.responseText,
+                  userTurn,
+                  turn: assistantTurn,
+                  freeLlm: { ...freeMeta(entry), storageError }
+                });
+                return;
+              }
+
+              freeAttempt = {
+                ...entryBase,
+                status: 'fallback',
+                responseText: null,
+                engine: result?.engine || null,
+                model: result?.model || null,
+                provider: result?.provider || null,
+                fallback: true,
+                fallbackReason: result?.reason || 'free_llm_failed'
+              };
+              try {
+                appendFreeLlmHistory(freeAttempt, freeLlmHistoryPath);
+              } catch (e) {
+                console.warn('[free-llm] fallback history write failed');
+              }
+              console.warn(`[free-llm] free path failed (${freeAttempt.fallbackReason}); falling back to ${isDaemonConversation ? 'daemon' : 'tmux'}`);
+              freeMetaForResponse = freeMeta(freeAttempt);
+            }
+
             const promptText = applyFreeLlmDirective(text, preferFreeLlm);
-            if (cid && /^[0-9a-f]{8}-[0-9a-f-]{27}$/.test(cid)) {
+            const freeLlmResponseMeta = freeMetaForResponse ? { freeLlm: freeMetaForResponse } : {};
+            if (isDaemonConversation) {
               try {
                 let plannerConfig = data.plannerConfig || null;
                 if (!plannerConfig && data.model) {
@@ -1545,17 +2554,30 @@ function mergeTrajectoryErrors(parsed, errors, limit = 100, before = null) {
                   };
                 }
                 await daemonBridge.sendPrompt(cid, promptText, plannerConfig);
-                sendJson(res, 200, { ok: true, bridge: 'daemon', session: resolvedSession, cid, model: data.model, preferFreeLlm });
+                sendJson(res, 200, { ok: true, bridge: 'daemon', session: resolvedSession, cid, model: data.model, preferFreeLlm, ...freeLlmResponseMeta });
               } catch (err) {
+                if (isQuotaErrorText(err?.message)) {
+                  sendJson(res, 429, {
+                    ok: false,
+                    error: freeAttempt
+                      ? '무료 LLM과 agy 모두 쿼터/레이트리밋으로 처리하지 못했습니다. 잠시 후 다시 시도하세요.'
+                      : 'agy 쿼터/레이트리밋으로 처리하지 못했습니다. 잠시 후 다시 시도하세요.',
+                    code: 'quota_or_rate_limit',
+                    session: resolvedSession,
+                    cid,
+                    preferFreeLlm,
+                    ...freeLlmResponseMeta
+                  });
+                  return;
+                }
                 sendError(res, 503, err.message);
               }
               return;
             }
 
             // Claude Code, Codex and plain shells still live in tmux.
-
-            sendTextToTmux(resolvedSession, promptText, cid);
-            sendJson(res, 200, { ok: true, bridge: 'tmux', session: resolvedSession, cid, preferFreeLlm });
+            tmuxSender(resolvedSession, promptText, cid);
+            sendJson(res, 200, { ok: true, bridge: 'tmux', session: resolvedSession, cid, preferFreeLlm, ...freeLlmResponseMeta });
           } catch (err) {
             sendError(res, 400, err.message);
           }

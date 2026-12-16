@@ -8,3 +8,4 @@ bridge/data/
 data/
 __pycache__/
 .agy_*
+*.bak_*
