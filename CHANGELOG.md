@@ -1,5 +1,14 @@
 # Session Manager Changelog
 
+## [v1.3.83] - 2026-12-16
+### 🔄 기준 agy 버전: v1.5.31 (UI/대시보드 관련 18건 점검·반영)
+- **`/usage` 새로고침 실패 시 기존 표시 유지 + 15초 타임아웃** (`public/mobile.js`): 일시적 조회 실패로 로딩 화면에 갇히거나 기존 할당량이 사라지지 않음
+- **첨부 사전 검증** (`public/mobile.js`): 빈 파일과 0초 MP4/MOV 차단, BMP/TIFF/HEIC/HEIF는 모델별 플레이스홀더 대체 가능성 안내
+- **도구 호출 대기 표시** (`public/mobile.js`): 대기 중 도구 3개 이상이면 `Preparing tool calls (N queued)` 라이브 라벨 표시
+- **긴 `ask_question` 선택지 전체 표시** (`public/mobile.css`): `overflow-wrap: anywhere`로 터치 기기 잘림·넘침 방지
+- **`file://` 경로 정규화** (`public/mobile.js`, `server.mjs`): Windows 드라이브 URI(`file://C:/`, `file:///C:/`) 정규화, 리터럴 `%XX` 파일명은 실존 경로 우선 판정
+- 나머지 18건 중 agy 내부 동작(ACP `/usage`·`/swarm`, SQLite, 권한 와일드카드, WebRTC, MCP elicitation 등)은 세션 매니저에 해당 표면이 없어 미적용. 본문(content)은 작업 요약(Worked) 밖에 렌더링되어 schedule 응답 접힘도 해당 없음
+
 ## [v1.3.82] - 2026-12-16
 - 무료 LLM 한도 사유 정확 기록(stdout 429/rate limit/free-models-per-day 감지, quota_exceeded/rate_limited 구분), gemini-cli 빈 최종 응답 시 짧은 요약 재요청 최대 2회, opencode-ai 일일 한도 초과 시 다음 UTC 자정까지 쿨다운 건너뛰기(`server.mjs`, `test/test-free-llm-send.mjs`)
 

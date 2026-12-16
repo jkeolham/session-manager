@@ -257,6 +257,12 @@ function run() {
   assert(sw.includes('/dashboard.css'), 'sw.js must cache /dashboard.css');
   assert(sw.includes('/dashboard.js'), 'sw.js must cache /dashboard.js');
 
+  // agy v1.5.31 sync (v1.3.83)
+  assert(js.includes('Preparing tool calls') && js.includes('pendingToolCount'), 'mobile.js should show queued tool call count');
+  assert(js.includes('lastUsageData') && js.includes('AbortController'), 'mobile.js should keep previous usage data on refresh failure with timeout');
+  assert(js.includes('probeVideoDurationSeconds') && js.includes('빈 파일은 첨부할 수 없습니다'), 'mobile.js should block empty files and zero-duration videos');
+  assert(css.includes('overflow-wrap: anywhere'), 'mobile.css should not truncate long ask_question choices');
+
   console.log('✅ test-mobile-ui-assets passed!');
 }
 

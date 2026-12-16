@@ -1924,14 +1924,22 @@ export function createServer(options = {}) {
         }
 
         // 1. URI 디코딩 및 file:// 스킴 정규화
+        // agy v1.5.31: file:///C:/... 와 file://C:/... 정규화, 리터럴 %XX 파일명은
+        // 실존하는 원본 경로를 우선하고 없을 때만 디코딩 경로로 폴백한다.
         let targetPath = rawPath.trim();
         if (targetPath.startsWith('file://')) {
           targetPath = targetPath.slice(7);
         }
-        try {
-          targetPath = decodeURIComponent(targetPath);
-        } catch (e) {
-          // fallback to original targetPath
+        targetPath = targetPath.replace(/^\/([A-Za-z]:\/)/, '$1');
+        if (!fs.existsSync(targetPath)) {
+          try {
+            const decodedPath = decodeURIComponent(targetPath);
+            if (decodedPath !== targetPath && fs.existsSync(decodedPath)) {
+              targetPath = decodedPath;
+            }
+          } catch (e) {
+            // fallback to original targetPath
+          }
         }
 
         // 2. 경로 정규화 (Path traversal 방어)

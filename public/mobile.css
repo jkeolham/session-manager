@@ -3664,6 +3664,7 @@ details.work-process-block[open] .claude-pill-arrow {
   flex-direction: column;
   gap: 4px;
   flex: 1;
+  min-width: 0;
 }
 
 .question-rec-badge {
@@ -3685,6 +3686,9 @@ details.work-process-block[open] .claude-pill-arrow {
   line-height: 1.45;
   color: var(--text-primary, #e2e8f0);
   word-break: keep-all;
+  /* agy v1.5.31: 긴 선택지(터치 기기 포함)가 잘리거나 넘치지 않도록 전체 표시 */
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .question-other-input-wrap {

@@ -1783,7 +1783,10 @@
       liveLabel = '❓ 질문 선택 대기 중 (Waiting for choice)...';
     } else if (toolCount > 0) {
       const lastToolInfo = formatClaudeTool(toolList[toolList.length - 1]);
-      liveLabel = `⚡ Running ${lastToolInfo.type}: ${lastToolInfo.target}...`;
+      const pendingToolCount = toolList.filter(tc => ['RUNNING', 'IN_PROGRESS', 'PENDING', 'QUEUED'].includes(tc.status)).length;
+      liveLabel = pendingToolCount >= 3
+        ? `⚡ Preparing tool calls (${pendingToolCount} queued) · Running ${lastToolInfo.type}: ${lastToolInfo.target}...`
+        : `⚡ Running ${lastToolInfo.type}: ${lastToolInfo.target}...`;
     }
 
     if (hasWorkProcess) {
@@ -2570,6 +2573,22 @@
       filePicker.click();
     });
 
+    // agy v1.5.31: 빈(0초) MP4/MOV 사전 차단용 길이 프로브. 판정 불가 시 null(허용).
+    function probeVideoDurationSeconds(file) {
+      return new Promise((resolve) => {
+        let url = '';
+        try { url = URL.createObjectURL(file); } catch (_) { resolve(null); return; }
+        const video = document.createElement('video');
+        let settled = false;
+        const done = (v) => { if (!settled) { settled = true; try { URL.revokeObjectURL(url); } catch (_) {} resolve(v); } };
+        const timer = setTimeout(() => done(null), 3000);
+        video.preload = 'metadata';
+        video.onloadedmetadata = () => { clearTimeout(timer); done(Number.isFinite(video.duration) ? video.duration : null); };
+        video.onerror = () => { clearTimeout(timer); done(null); };
+        video.src = url;
+      });
+    }
+
     filePicker.addEventListener('change', async (e) => {
       const files = Array.from(e.target.files || []);
       if (files.length === 0) return;
@@ -2577,9 +2596,24 @@
       const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024; // agy v1.5.29: 8 MiB client-side cap
       for (const f of files) {
         const isAudioClip = (f.type || '').startsWith('audio/');
+        if (f.size === 0) {
+          showToast(`빈 파일은 첨부할 수 없습니다: ${f.name}`);
+          continue;
+        }
         if (!isAudioClip && f.size > MAX_ATTACHMENT_BYTES) {
           showToast(`첨부 파일 크기가 8 MiB 제한을 초과했습니다: ${f.name}`);
           continue;
+        }
+        // agy v1.5.31: 0초 MP4/MOV는 모델 턴 실패 전에 차단, 미지원 이미지는 플레이스홀더 대체 가능성 안내
+        if (/\.(mp4|mov)$/i.test(f.name || '') || ['video/mp4', 'video/quicktime'].includes(f.type || '')) {
+          const durationSec = await probeVideoDurationSeconds(f);
+          if (durationSec === 0) {
+            showToast(`길이가 0초인 영상은 첨부할 수 없습니다: ${f.name}`);
+            continue;
+          }
+        }
+        if (/\.(bmp|tiff?|heic|heif)$/i.test(f.name || '')) {
+          showToast(`모델에 따라 이미지 대신 설명 플레이스홀더로 대체될 수 있습니다: ${f.name}`);
         }
         try {
           const dataUrl = await readFileAsDataURL(f);
@@ -4313,9 +4347,9 @@
     if (cleanPath.startsWith('file://')) {
       cleanPath = cleanPath.slice(7);
     }
-    try {
-      cleanPath = decodeURIComponent(cleanPath);
-    } catch (e) {}
+    // agy v1.5.31: file:///C:/... 와 file://C:/... 를 C:/... 로 정규화.
+    // %XX는 여기서 풀지 않는다. 리터럴 %XX 파일명과 인코딩된 경로 구분은 서버가 실존 여부로 판정한다.
+    cleanPath = cleanPath.replace(/^\/([A-Za-z]:\/)/, '$1');
 
     const fileName = cleanPath.split('/').pop() || '문서';
 
@@ -5232,21 +5266,37 @@
     }
   }
 
+  let lastUsageData = null; // agy v1.5.31: 새로고침 실패 시 기존 사용량 표시 유지
+
   async function loadUsageData() {
     if (!usageSheetContent) return;
-    usageSheetContent.innerHTML = `
+    if (!lastUsageData) {
+      usageSheetContent.innerHTML = `
       <div style="padding: 24px 0; text-align: center; color: #9aa0a6;">
         <div class="thinking-spinner" style="margin: 0 auto 10px auto;"></div>
         <div>사용량 및 할당량 정보를 조회하는 중...</div>
       </div>
     `;
+    }
 
     try {
-      const res = await fetch('/api/usage');
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 15000);
+      let res;
+      try {
+        res = await fetch('/api/usage', { signal: controller.signal });
+      } finally {
+        clearTimeout(timer);
+      }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
+      lastUsageData = data;
       renderUsageContent(data);
     } catch (err) {
+      if (lastUsageData) {
+        renderUsageContent(lastUsageData, err);
+        return;
+      }
       usageSheetContent.innerHTML = `
         <div style="padding: 20px 10px; text-align: center; color: #f28b82;">
           <div style="font-size: 14px; font-weight: 600; margin-bottom: 6px;">사용량 정보를 불러오지 못했습니다.</div>
@@ -5259,16 +5309,24 @@
     }
   }
 
-  function renderUsageContent(data) {
+  function renderUsageContent(data, refreshError) {
     if (!usageSheetContent) return;
     const groups = data.groups || [];
 
-    if (groups.length === 0) {
+    if (groups.length === 0 && !refreshError) {
       usageSheetContent.innerHTML = '<div style="padding: 20px; text-align: center; color: #9aa0a6;">사용량 데이터가 없습니다.</div>';
       return;
     }
 
     let html = '';
+    if (refreshError) {
+      html += `
+        <div style="padding: 12px 10px; text-align: center; color: #f28b82;">
+          <div style="font-size: 13px; font-weight: 600; margin-bottom: 4px;">사용량 새로고침에 실패해 이전 정보를 표시합니다.</div>
+          <div style="font-size: 12px; color: #9aa0a6;">${escapeHtml(refreshError.message || String(refreshError))}</div>
+        </div>
+      `;
+    }
     groups.forEach(group => {
       html += `
         <div class="usage-group-card">
