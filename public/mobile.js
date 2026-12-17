@@ -125,6 +125,9 @@
     if (Number.isNaN(d.getTime())) return '';
     return d.toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
   }
+  function isQuotaErrorText(msg) {
+    return /429|Individual quota reached|QUOTA_EXHAUSTED|quota|rate[ _-]?limit|exhausted|usage limit|쿼터/i.test(String(msg || ''));
+  }
   function quotaGuidanceText(msg) {
     const reset = quotaResetLabel(msg);
     return '모델 쿼터에 도달했습니다. 다른 모델을 선택하거나 쿼터 초기화를 기다려 주세요.'
@@ -1759,19 +1762,27 @@
     });
   }
 
-  function ensureLiveThinkingIndicator() {
-    if (!chatHistory || chatHistory.querySelector('.typing-msg')) return;
-    const typingEl = document.createElement('div');
-    typingEl.className = 'message assistant typing-msg';
-    typingEl.innerHTML = `
-      <div class="bubble">
-        <div class="claude-live-pill live-thinking-chip live-thinking-card">
-          <span class="claude-live-spinner thinking-spinner-mini"></span>
-          <span class="claude-live-text thinking-chip-text">● Thinking...</span>
+  function ensureLiveThinkingIndicator(label) {
+    if (!chatHistory) return null;
+    let typingEl = chatHistory.querySelector('.typing-msg');
+    if (!typingEl) {
+      typingEl = document.createElement('div');
+      typingEl.className = 'message assistant typing-msg';
+      typingEl.innerHTML = `
+        <div class="bubble">
+          <div class="claude-live-pill live-thinking-chip live-thinking-card">
+            <span class="claude-live-spinner thinking-spinner-mini"></span>
+            <span class="claude-live-text thinking-chip-text">● Thinking...</span>
+          </div>
         </div>
-      </div>
-    `;
-    chatHistory.appendChild(typingEl);
+      `;
+      chatHistory.appendChild(typingEl);
+    }
+    if (label) {
+      const textEl = typingEl.querySelector('.thinking-chip-text');
+      if (textEl) textEl.textContent = label;
+    }
+    return typingEl;
   }
 
   function markQuestionCardAnswered(card, answerText) {
@@ -2555,6 +2566,7 @@
             }
             if (turn.usedFreeLlm) {
               prevTurn.usedFreeLlm = true;
+              if (turn.reverseFallback) prevTurn.reverseFallback = true;
               if (turn.freeLlmProvider) {
                 prevTurn.freeLlmProvider = turn.freeLlmProvider;
               }
@@ -2582,12 +2594,49 @@
           currentSession.isRunning = false;
           currentSession.status = 'CASCADE_RUN_STATUS_IDLE';
         }
+        if (turn.isError && currentSession) {
+          // An error turn ends the run (a quota error may still be followed
+          // by fallback_status: retrying + a free-LLM turn). Never leave the
+          // session marked running, or the next question gets queued forever.
+          currentSession.isRunning = false;
+          currentSession.status = 'CASCADE_RUN_STATUS_IDLE';
+          updateUserProcessingState();
+        }
         appendTurn(turn);
-        if (turn.role === 'assistant' && turn.content) {
+        if (turn.reverseFallback) scrollToBottom(true);
+        if (turn.role === 'assistant' && (turn.content || turn.isError)) {
           checkAndProcessQueue();
         }
       } catch (err) {
         console.error('Failed to parse turn event:', err);
+      }
+    });
+
+    activeEventSource.addEventListener('fallback_status', (e) => {
+      try {
+        const data = JSON.parse(e.data);
+        if (data.status === 'retrying') {
+          ensureLiveThinkingIndicator('● agy 쿼터 초과 — 무료 LLM으로 자동 전환 중...');
+          if (currentSession) {
+            currentSession.isRunning = true;
+            currentSession.status = 'CASCADE_RUN_STATUS_RUNNING';
+          }
+          scrollToBottom(true);
+        } else if (data.status === 'completed') {
+          showToast(`무료 LLM(${data.engine || 'free'})으로 자동 전환되어 응답했습니다.`);
+        } else if (data.status === 'failed') {
+          const typingEl = chatHistory ? chatHistory.querySelector('.typing-msg') : null;
+          if (typingEl) typingEl.remove();
+          if (currentSession) {
+            currentSession.isRunning = false;
+            currentSession.status = 'CASCADE_RUN_STATUS_IDLE';
+          }
+          updateUserProcessingState();
+          showToast(data.error || '무료 LLM 역방향 폴백도 실패했습니다.');
+          checkAndProcessQueue();
+        }
+      } catch (err) {
+        console.error('Failed to parse fallback_status event:', err);
       }
     });
 
@@ -2831,6 +2880,17 @@
 
     const lastAssistantEl = chatHistory ? chatHistory.querySelector('.message.assistant:last-of-type') : null;
     if (lastAssistantEl && lastAssistantEl.__turnData && lastAssistantEl.__turnData.questionData && lastAssistantEl.__turnData.questionData.isPending) {
+      return false;
+    }
+
+    // 1-1. 직전 어시스턴트 턴이 에러로 끝났으면 잔여 isRunning 플래그 때문에
+    // 새 질문이 큐에 갇히지 않게 한다. 단, 폴백 진행 스피너가 떠 있으면 busy.
+    if (lastAssistantEl && lastAssistantEl.__turnData && lastAssistantEl.__turnData.isError
+      && !(chatHistory && chatHistory.querySelector('.typing-msg')) && !isSending) {
+      if (currentSession && (currentSession.isRunning || currentSession.status === 'CASCADE_RUN_STATUS_RUNNING')) {
+        currentSession.isRunning = false;
+        currentSession.status = 'CASCADE_RUN_STATUS_IDLE';
+      }
       return false;
     }
 
@@ -3193,6 +3253,8 @@
 
     // Optimistic user turn if in chat turn mode
     if (!isTerminalActive) {
+      const staleTypingEl = chatHistory ? chatHistory.querySelector('.typing-msg') : null;
+      if (staleTypingEl) staleTypingEl.remove();
       appendTurn({
         role: 'user',
         content: text,
@@ -3206,18 +3268,8 @@
       });
 
       // Show live thinking indicator (Claude Style Live Pill)
-      const typingEl = document.createElement('div');
-      typingEl.className = 'message assistant typing-msg';
-      typingEl.innerHTML = `
-        <div class="bubble">
-          <div class="claude-live-pill live-thinking-chip live-thinking-card">
-            <span class="claude-live-spinner thinking-spinner-mini"></span>
-            <span class="claude-live-text thinking-chip-text">● Thinking...</span>
-          </div>
-        </div>
-      `;
-      chatHistory.appendChild(typingEl);
-      scrollToBottom();
+      ensureLiveThinkingIndicator('● 응답 대기 중...');
+      scrollToBottom(true);
     }
 
     try {

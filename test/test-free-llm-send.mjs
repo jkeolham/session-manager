@@ -57,6 +57,9 @@ test('free-LLM-first /api/send', async (t) => {
   let daemonImpl = async () => ({});
   let tmuxCalls = [];
 
+  let trajectoryErrors = [];
+  const originalTrajectoryErrors = daemonBridge.getTrajectoryErrors;
+  daemonBridge.getTrajectoryErrors = async () => ({ errors: trajectoryErrors });
   const originalSend = daemonBridge.sendPrompt;
   const originalNew = daemonBridge.newConversation;
   const originalRespond = daemonBridge.respondToInteraction;
@@ -74,7 +77,9 @@ test('free-LLM-first /api/send', async (t) => {
       return runnerImpl(prompt, classification, ctx);
     },
     freeLlmCollectHandoff: async (ctx) => handoffImpl(ctx),
-    tmuxSender: (session, text, cid) => { tmuxCalls.push({ session, text, cid }); return true; }
+    tmuxSender: (session, text, cid) => { tmuxCalls.push({ session, text, cid }); return true; },
+    asyncQuotaWatchIntervalMs: 10,
+    asyncQuotaWatchMaxAttempts: 100
   });
   const post = async (pathname, body) => {
     const res = await fetch(`http://127.0.0.1:${port}${pathname}`, {
@@ -88,7 +93,7 @@ test('free-LLM-first /api/send', async (t) => {
     const res = await fetch(`http://127.0.0.1:${port}${pathname}`);
     return { status: res.status, data: await res.json() };
   };
-  const reset = () => { runnerCalls = []; daemonCalls = []; tmuxCalls = []; resetHistory(); daemonImpl = async () => ({}); };
+  const reset = () => { runnerCalls = []; daemonCalls = []; tmuxCalls = []; trajectoryErrors = []; resetHistory(); daemonImpl = async () => ({}); };
 
   try {
     await t.test('preferFreeLlm=true: free runs first, agy is not called, no duplicates', async () => {
@@ -204,6 +209,53 @@ test('free-LLM-first /api/send', async (t) => {
       assert.strictEqual(entries[0].fallback, true);
       assert.strictEqual(entries[0].fallbackReason, 'agy_quota_or_rate_limit');
       assert.strictEqual(entries[0].reverseFallback, true);
+    });
+
+    await t.test('async trajectory 429 after 200 reverse-falls back and broadcasts SSE', async () => {
+      reset();
+      setPref(CID, false);
+      trajectoryErrors = [{ index: 1, content: '이전 오류' }];
+      runnerImpl = async () => ({ ok: true, text: '비동기 역방향 응답', engine: 'gemini-cli', provider: 'gemini-cli', model: 'm2', durationMs: 6, attempts: [] });
+      // sendPrompt accepts (200) and only then records the quota error.
+      daemonImpl = async () => {
+        trajectoryErrors = [...trajectoryErrors,
+          { index: 2, content: 'HTTP 429 Individual quota reached QUOTA_EXHAUSTED' }];
+        return {};
+      };
+      const controller = new AbortController();
+      const streamRes = await fetch(`http://127.0.0.1:${port}/api/stream?cid=${CID}&session=rc_11111111`,
+        { signal: controller.signal });
+      assert.strictEqual(streamRes.status, 200);
+      const reader = streamRes.body.getReader();
+      const decoder = new TextDecoder();
+      let sseText = '';
+      const readUntil = (async () => {
+        while (!sseText.includes('"status":"completed"')) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          sseText += decoder.decode(value, { stream: true });
+        }
+      })();
+      try {
+        const { status, data } = await post('/api/send', { cid: CID, text: '비동기 질문' });
+        assert.strictEqual(status, 200);
+        assert.strictEqual(data.bridge, 'daemon');
+        await Promise.race([readUntil,
+          new Promise((_, reject) => setTimeout(() => reject(new Error('SSE timeout: ' + sseText)), 5000))]);
+      } finally {
+        controller.abort();
+      }
+      assert.ok(sseText.includes('event: fallback_status'));
+      assert.ok(sseText.includes('"status":"retrying"'));
+      assert.ok(sseText.includes('event: turn'));
+      assert.ok(sseText.includes('비동기 역방향 응답'));
+      assert.ok(sseText.includes('"reverseFallback":true'));
+      assert.ok(sseText.includes('"status":"completed"'));
+      assert.strictEqual(runnerCalls.length, 1);
+      const entries = readHistory();
+      assert.strictEqual(entries.length, 1);
+      assert.strictEqual(entries[0].reverseFallback, true);
+      assert.strictEqual(entries[0].status, 'success');
     });
 
     await t.test('agy 429 does not reverse-fallback for sensitive or slash requests', async () => {
@@ -333,6 +385,7 @@ test('free-LLM-first /api/send', async (t) => {
       assert.strictEqual(runnerCalls.length, 0);
     });
   } finally {
+    daemonBridge.getTrajectoryErrors = originalTrajectoryErrors;
     daemonBridge.sendPrompt = originalSend;
     daemonBridge.newConversation = originalNew;
     daemonBridge.respondToInteraction = originalRespond;

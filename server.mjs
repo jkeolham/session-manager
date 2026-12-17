@@ -550,7 +550,7 @@ export function freeLlmProcessFailureReason(text) {
 export function isQuotaErrorText(text) {
   const value = String(text || '');
   return quotaOrRateReason(value, true) !== null
-    || /(?:\b429\b|quota|RESOURCE_EXHAUSTED|usage limit|5-hour|한도[^\n]{0,20}(?:도달|초과)|쿼터[^\n]{0,30}(?:소진|초과|도달))/i.test(value);
+    || /(?:\b429\b|HTTP\s*429|Individual quota reached|QUOTA_EXHAUSTED|quota|rate[ _-]?limit|exhausted|RESOURCE_EXHAUSTED|usage limit|5-hour|한도[^\n]{0,20}(?:도달|초과)|쿼터[^\n]{0,30}(?:소진|초과|도달))/i.test(value);
 }
 
 export function isDailyQuotaText(text) {
@@ -1175,7 +1175,8 @@ export function freeHistoryToTurns(entries) {
       durationMs: typeof entry.durationMs === 'number' ? entry.durationMs : null,
       handoffTurns: entry.handoff?.turns ?? null,
       handoffChars: entry.handoff?.chars ?? null,
-      fallback: false,
+      fallback: !!entry.fallback,
+      reverseFallback: !!entry.reverseFallback,
       classification: entry.classification || null,
       approvalMode: entry.approvalMode || null,
       workdir: entry.workdir || null,
@@ -1200,6 +1201,7 @@ export function freeHistoryToTurns(entries) {
       thinking: null,
       timestamp: iso,
       usedFreeLlm: true,
+      reverseFallback: !!entry.reverseFallback,
       freeLlmProvider: entry.provider || entry.engine || null,
       freeLlmMeta: meta
     });
@@ -1575,6 +1577,96 @@ export function createServer(options = {}) {
   const uploadsDir = path.join(__dirname, 'uploads');
   if (!fs.existsSync(uploadsDir)) {
     fs.mkdirSync(uploadsDir, { recursive: true });
+  }
+
+  // --- Async daemon 429 reverse fallback (fix/async-429-ui-refresh) ---
+  // daemonBridge.sendPrompt() returns 200 immediately; a quota error can be
+  // recorded asynchronously in the trajectory afterwards. SSE clients are
+  // registered per cid so the watcher can push fallback_status/turn events.
+  const sseStreamsByCid = new Map();
+  const asyncQuotaWatchers = new Map();
+  const asyncQuotaWatchIntervalMs = Number(options.asyncQuotaWatchIntervalMs) > 0
+    ? Number(options.asyncQuotaWatchIntervalMs) : 1000;
+  const asyncQuotaWatchMaxAttempts = Number(options.asyncQuotaWatchMaxAttempts) > 0
+    ? Number(options.asyncQuotaWatchMaxAttempts) : 45;
+
+  function broadcastToCid(cid, eventName, payload) {
+    const streams = cid ? sseStreamsByCid.get(cid) : null;
+    if (!streams) return 0;
+    let delivered = 0;
+    for (const sendEvent of [...streams]) {
+      try { sendEvent(eventName, payload); delivered++; }
+      catch (e) { streams.delete(sendEvent); }
+    }
+    if (streams.size === 0) sseStreamsByCid.delete(cid);
+    return delivered;
+  }
+
+  async function watchAsyncDaemonQuota({ cid, baselineMaxErrorIdx, baselineTranscriptSize, transcriptPath, attemptFreeLlm }) {
+    const token = Symbol(cid);
+    asyncQuotaWatchers.set(cid, token); // newest request wins; older watcher aborts
+    const isCurrent = () => asyncQuotaWatchers.get(cid) === token;
+    try {
+      for (let attempt = 0; attempt < asyncQuotaWatchMaxAttempts; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, asyncQuotaWatchIntervalMs));
+        if (!isCurrent()) return { status: 'aborted' };
+        let errors = [];
+        try {
+          const errRes = await daemonBridge.getTrajectoryErrors(cid);
+          if (errRes && Array.isArray(errRes.errors)) errors = errRes.errors;
+        } catch (e) { /* transient bridge errors: keep polling */ }
+        if (!isCurrent()) return { status: 'aborted' };
+        const newErrors = errors.filter((e) => Number(e.index) > baselineMaxErrorIdx);
+        const quotaError = newErrors.find((e) => isQuotaErrorText(e.content || e.message || e.errorMessage || ''));
+        if (quotaError) {
+          broadcastToCid(cid, 'fallback_status', { cid, status: 'retrying', reason: 'agy_quota' });
+          const reverseAttempt = await attemptFreeLlm({ reverseFallback: true });
+          if (!isCurrent()) return { status: 'aborted' };
+          if (reverseAttempt.ok) {
+            const [, assistantTurn] = freeHistoryToTurns([reverseAttempt.entry]);
+            if (assistantTurn) {
+              assistantTurn.usedFreeLlm = true;
+              assistantTurn.reverseFallback = true;
+              broadcastToCid(cid, 'turn', assistantTurn);
+            }
+            broadcastToCid(cid, 'fallback_status', {
+              cid, status: 'completed',
+              engine: reverseAttempt.entry.engine || null,
+              model: reverseAttempt.entry.model || null
+            });
+            return { status: 'completed', entry: reverseAttempt.entry };
+          }
+          broadcastToCid(cid, 'fallback_status', {
+            cid, status: 'failed',
+            error: '무료 LLM 역방향 폴백도 실패했습니다.'
+          });
+          return { status: 'failed', entry: reverseAttempt.entry };
+        }
+        if (newErrors.length > 0) return { status: 'non_quota_error' };
+        // A normal assistant turn in the transcript means agy answered; the
+        // user turn alone (recorded before a possible 429) must not end us.
+        if (transcriptPath && fs.existsSync(transcriptPath)) {
+          try {
+            const size = fs.statSync(transcriptPath).size;
+            if (size > baselineTranscriptSize) {
+              const fd = fs.openSync(transcriptPath, 'r');
+              try {
+                const buffer = Buffer.alloc(size - baselineTranscriptSize);
+                fs.readSync(fd, buffer, 0, buffer.length, baselineTranscriptSize);
+                const parsed = parseTranscriptString(buffer.toString('utf-8'));
+                const answered = (parsed?.turns || []).some((turn) =>
+                  turn.role === 'assistant' && !turn.isError
+                  && String(turn.content || '').trim());
+                if (answered) return { status: 'answered' };
+              } finally { fs.closeSync(fd); }
+            }
+          } catch (e) { /* keep polling */ }
+        }
+      }
+      return { status: 'timeout' };
+    } finally {
+      if (isCurrent()) asyncQuotaWatchers.delete(cid);
+    }
   }
 
   const dashboardCache = new Map();
@@ -2393,6 +2485,7 @@ export function createServer(options = {}) {
         });
 
         const sendEvent = (event, data) => {
+          if (res.writableEnded || res.destroyed) throw new Error('SSE stream closed');
           res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
         };
 
@@ -2400,6 +2493,11 @@ export function createServer(options = {}) {
 
         // Emit relay-url with canonical dashboard URL for this conversation
         const resolvedCid = (cid && cid.length > 10) ? cid : findFullCidByPrefix(cid || (session ? session.replace(/^(rc_|agy_)/, '') : null));
+        const streamCid = resolvedCid || cid;
+        if (streamCid) {
+          if (!sseStreamsByCid.has(streamCid)) sseStreamsByCid.set(streamCid, new Set());
+          sseStreamsByCid.get(streamCid).add(sendEvent);
+        }
         if (resolvedCid) {
           sendEvent('relay-url', { cid: resolvedCid, url: dashboardUrlForConversation(resolvedCid) });
         }
@@ -2520,6 +2618,10 @@ export function createServer(options = {}) {
         req.on('close', () => {
           clearInterval(pingInterval);
           clearInterval(pollInterval);
+          if (streamCid && sseStreamsByCid.has(streamCid)) {
+            sseStreamsByCid.get(streamCid).delete(sendEvent);
+            if (sseStreamsByCid.get(streamCid).size === 0) sseStreamsByCid.delete(streamCid);
+          }
           try { decoder.end(); } catch (e) {}
         });
 
@@ -2837,7 +2939,35 @@ export function createServer(options = {}) {
                     requestedModel: { model: data.model }
                   };
                 }
+                const reverseFallbackEligible = !freeAttempt && !isSlashCommandText(text)
+                  && classifyFreeLlmRequest(text) !== 'sensitive';
+                let baselineMaxErrorIdx = -1;
+                let baselineTranscriptSize = 0;
+                const watcherTranscriptPath = reverseFallbackEligible
+                  ? resolveTranscriptPath(cid, resolvedSession) : null;
+                if (reverseFallbackEligible) {
+                  try {
+                    const errRes = await daemonBridge.getTrajectoryErrors(cid);
+                    if (errRes && Array.isArray(errRes.errors) && errRes.errors.length > 0) {
+                      baselineMaxErrorIdx = Math.max(...errRes.errors.map((e) => Number(e.index) || -1));
+                    }
+                  } catch (e) { /* baseline stays -1; watcher still runs */ }
+                  if (watcherTranscriptPath && fs.existsSync(watcherTranscriptPath)) {
+                    try { baselineTranscriptSize = fs.statSync(watcherTranscriptPath).size; } catch (e) {}
+                  }
+                }
                 await daemonBridge.sendPrompt(cid, promptText, plannerConfig);
+                if (reverseFallbackEligible) {
+                  // Fire-and-forget: 200 already means agy accepted the prompt;
+                  // a quota error may only appear in the trajectory later.
+                  watchAsyncDaemonQuota({
+                    cid,
+                    baselineMaxErrorIdx,
+                    baselineTranscriptSize,
+                    transcriptPath: watcherTranscriptPath,
+                    attemptFreeLlm
+                  }).catch((err) => console.warn('[free-llm] async quota watcher failed:', err?.message || err));
+                }
                 sendJson(res, 200, { ok: true, bridge: 'daemon', session: resolvedSession, cid, model: data.model, preferFreeLlm, ...freeLlmResponseMeta });
               } catch (err) {
                 if (isQuotaErrorText(err?.message)) {
