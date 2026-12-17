@@ -2623,7 +2623,17 @@
           }
           scrollToBottom(true);
         } else if (data.status === 'completed') {
+          // Defensive cleanup in case the turn event was lost: never leave
+          // the typing spinner / busy state stuck after completion.
+          const typingEl = chatHistory ? chatHistory.querySelector('.typing-msg') : null;
+          if (typingEl) typingEl.remove();
+          if (currentSession) {
+            currentSession.isRunning = false;
+            currentSession.status = 'CASCADE_RUN_STATUS_IDLE';
+          }
+          updateUserProcessingState();
           showToast(`무료 LLM(${data.engine || 'free'})으로 자동 전환되어 응답했습니다.`);
+          checkAndProcessQueue();
         } else if (data.status === 'failed') {
           const typingEl = chatHistory ? chatHistory.querySelector('.typing-msg') : null;
           if (typingEl) typingEl.remove();

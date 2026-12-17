@@ -1602,7 +1602,7 @@ export function createServer(options = {}) {
     return delivered;
   }
 
-  async function watchAsyncDaemonQuota({ cid, baselineMaxErrorIdx, baselineTranscriptSize, transcriptPath, attemptFreeLlm }) {
+  async function watchAsyncDaemonQuota({ cid, baselineMaxErrorIdx, baselineReady = true, baselineTranscriptSize, transcriptPath, attemptFreeLlm }) {
     const token = Symbol(cid);
     asyncQuotaWatchers.set(cid, token); // newest request wins; older watcher aborts
     const isCurrent = () => asyncQuotaWatchers.get(cid) === token;
@@ -1611,16 +1611,42 @@ export function createServer(options = {}) {
         await new Promise((resolve) => setTimeout(resolve, asyncQuotaWatchIntervalMs));
         if (!isCurrent()) return { status: 'aborted' };
         let errors = [];
+        let pollOk = false;
         try {
           const errRes = await daemonBridge.getTrajectoryErrors(cid);
-          if (errRes && Array.isArray(errRes.errors)) errors = errRes.errors;
+          if (errRes && Array.isArray(errRes.errors)) { errors = errRes.errors; pollOk = true; }
         } catch (e) { /* transient bridge errors: keep polling */ }
         if (!isCurrent()) return { status: 'aborted' };
-        const newErrors = errors.filter((e) => Number(e.index) > baselineMaxErrorIdx);
+        if (!baselineReady) {
+          // Baseline snapshot failed before send: the first successful poll
+          // only establishes the baseline, so pre-existing errors (incl. an
+          // old quota error) never misfire the reverse fallback.
+          if (!pollOk) continue;
+          baselineMaxErrorIdx = errors.reduce((max, e) => {
+            const idx = (e.index !== undefined && e.index !== null && Number.isFinite(Number(e.index)))
+              ? Number(e.index) : -1;
+            return Math.max(max, idx);
+          }, -1);
+          baselineReady = true;
+          continue;
+        }
+        const newErrors = errors.filter((e) => e.index !== undefined && e.index !== null
+          && Number.isFinite(Number(e.index)) && Number(e.index) > baselineMaxErrorIdx);
         const quotaError = newErrors.find((e) => isQuotaErrorText(e.content || e.message || e.errorMessage || ''));
         if (quotaError) {
           broadcastToCid(cid, 'fallback_status', { cid, status: 'retrying', reason: 'agy_quota' });
-          const reverseAttempt = await attemptFreeLlm({ reverseFallback: true });
+          let reverseAttempt;
+          try {
+            reverseAttempt = await attemptFreeLlm({ reverseFallback: true });
+          } catch (err) {
+            if (!isCurrent()) return { status: 'aborted' };
+            console.warn('[free-llm] async reverse fallback threw:', err?.message || err);
+            broadcastToCid(cid, 'fallback_status', {
+              cid, status: 'failed',
+              error: '무료 LLM 역방향 폴백도 실패했습니다.'
+            });
+            return { status: 'failed', error: err?.message || String(err) };
+          }
           if (!isCurrent()) return { status: 'aborted' };
           if (reverseAttempt.ok) {
             const [, assistantTurn] = freeHistoryToTurns([reverseAttempt.entry]);
@@ -2942,16 +2968,27 @@ export function createServer(options = {}) {
                 const reverseFallbackEligible = !freeAttempt && !isSlashCommandText(text)
                   && classifyFreeLlmRequest(text) !== 'sensitive';
                 let baselineMaxErrorIdx = -1;
+                let baselineReady = true;
                 let baselineTranscriptSize = 0;
                 const watcherTranscriptPath = reverseFallbackEligible
                   ? resolveTranscriptPath(cid, resolvedSession) : null;
                 if (reverseFallbackEligible) {
                   try {
                     const errRes = await daemonBridge.getTrajectoryErrors(cid);
-                    if (errRes && Array.isArray(errRes.errors) && errRes.errors.length > 0) {
-                      baselineMaxErrorIdx = Math.max(...errRes.errors.map((e) => Number(e.index) || -1));
+                    if (errRes && Array.isArray(errRes.errors)) {
+                      if (errRes.errors.length > 0) {
+                        baselineMaxErrorIdx = Math.max(...errRes.errors.map((e) =>
+                          (e.index !== undefined && e.index !== null && Number.isFinite(Number(e.index)))
+                            ? Number(e.index) : -1));
+                      }
+                    } else {
+                      baselineReady = false;
                     }
-                  } catch (e) { /* baseline stays -1; watcher still runs */ }
+                  } catch (e) {
+                    // No trustworthy baseline: watcher must not treat
+                    // pre-existing errors as new (first poll sets baseline).
+                    baselineReady = false;
+                  }
                   if (watcherTranscriptPath && fs.existsSync(watcherTranscriptPath)) {
                     try { baselineTranscriptSize = fs.statSync(watcherTranscriptPath).size; } catch (e) {}
                   }
@@ -2963,6 +3000,7 @@ export function createServer(options = {}) {
                   watchAsyncDaemonQuota({
                     cid,
                     baselineMaxErrorIdx,
+                    baselineReady,
                     baselineTranscriptSize,
                     transcriptPath: watcherTranscriptPath,
                     attemptFreeLlm
