@@ -186,6 +186,64 @@ test('free-LLM-first /api/send', async (t) => {
       assert.ok(!JSON.stringify(data).includes('stack'));
     });
 
+    await t.test('agy 429 reverse-falls back to free LLM when preferFreeLlm=false', async () => {
+      reset();
+      setPref(CID, false);
+      daemonImpl = async () => { throw new Error('429 RESOURCE_EXHAUSTED quota'); };
+      runnerImpl = async () => ({ ok: true, text: '역방향 무료 응답', engine: 'gemini-cli', provider: 'gemini-cli', model: 'm', durationMs: 7, attempts: [] });
+      const { status, data } = await post('/api/send', { cid: CID, text: '질문' });
+      assert.strictEqual(status, 200);
+      assert.strictEqual(data.bridge, 'free-llm');
+      assert.strictEqual(data.fallbackFrom, 'agy_quota');
+      assert.strictEqual(data.freeLlm.reverseFallback, true);
+      assert.strictEqual(data.responseText, '역방향 무료 응답');
+      assert.strictEqual(daemonCalls.length, 1);
+      assert.strictEqual(runnerCalls.length, 1);
+      const entries = readHistory();
+      assert.strictEqual(entries[0].status, 'success');
+      assert.strictEqual(entries[0].fallback, true);
+      assert.strictEqual(entries[0].fallbackReason, 'agy_quota_or_rate_limit');
+      assert.strictEqual(entries[0].reverseFallback, true);
+    });
+
+    await t.test('agy 429 does not reverse-fallback for sensitive or slash requests', async () => {
+      for (const text of ['결제해줘', '/help']) {
+        reset();
+        setPref(CID, false);
+        daemonImpl = async () => { throw new Error('429 RESOURCE_EXHAUSTED quota'); };
+        const { status, data } = await post('/api/send', { cid: CID, text });
+        assert.strictEqual(status, 429);
+        assert.strictEqual(data.code, 'quota_or_rate_limit');
+        assert.strictEqual(runnerCalls.length, 0);
+      }
+    });
+
+    await t.test('agy 429 + reverse free failure returns 429 with free meta', async () => {
+      reset();
+      setPref(CID, false);
+      daemonImpl = async () => { throw new Error('429 RESOURCE_EXHAUSTED quota'); };
+      runnerImpl = async () => ({ ok: false, reason: 'empty_response', durationMs: 5, attempts: [] });
+      const { status, data } = await post('/api/send', { cid: CID, text: '질문' });
+      assert.strictEqual(status, 429);
+      assert.strictEqual(data.code, 'quota_or_rate_limit');
+      assert.match(data.error, /역방향 폴백/);
+      assert.strictEqual(data.freeLlm.reverseFallback, true);
+      assert.strictEqual(runnerCalls.length, 1);
+      const entries = readHistory();
+      assert.strictEqual(entries[0].status, 'fallback');
+      assert.strictEqual(entries[0].reverseFallback, true);
+    });
+
+    await t.test('preferFreeLlm=true free failure + agy 429 does not retry free', async () => {
+      reset();
+      setPref(CID, true);
+      runnerImpl = async () => ({ ok: false, reason: 'empty_response', durationMs: 5, attempts: [] });
+      daemonImpl = async () => { throw new Error('429 RESOURCE_EXHAUSTED quota'); };
+      const { status } = await post('/api/send', { cid: CID, text: '질문' });
+      assert.strictEqual(status, 429);
+      assert.strictEqual(runnerCalls.length, 1);
+    });
+
     await t.test('tmux path is preserved (free success, free failure, opt-out)', async () => {
       reset();
       setPref('plain_shell', true);

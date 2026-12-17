@@ -2665,7 +2665,7 @@ export function createServer(options = {}) {
             // the original text — the handoff is never sent to agy.
             let freeAttempt = null;
             let freeMetaForResponse = null;
-            if (preferFreeLlm && !isSlashCommandText(text)) {
+            const attemptFreeLlm = async ({ reverseFallback = false } = {}) => {
               const key = resolveSessionPrefKey(cid, resolvedSession);
               const classification = classifyFreeLlmRequest(text);
               let handoff;
@@ -2746,6 +2746,7 @@ export function createServer(options = {}) {
                 handoff: entry.handoff,
                 fallback: !!entry.fallback,
                 fallbackReason: entry.fallbackReason || null,
+                reverseFallback: !!entry.reverseFallback,
                 classification: entry.classification,
                 approvalMode: entry.approvalMode || null,
                 workdir: entry.workdir || null,
@@ -2762,8 +2763,9 @@ export function createServer(options = {}) {
                   engine: result.engine || null,
                   model: result.model || null,
                   provider: result.provider || null,
-                  fallback: false,
-                  fallbackReason: null
+                  fallback: reverseFallback,
+                  fallbackReason: reverseFallback ? 'agy_quota_or_rate_limit' : null,
+                  reverseFallback
                 };
                 let storageError = null;
                 try {
@@ -2772,6 +2774,32 @@ export function createServer(options = {}) {
                   storageError = 'history_write_failed';
                   console.warn('[free-llm] history write failed; response still returned without agy fallback');
                 }
+                return { ok: true, entry, storageError, freeMeta };
+              }
+
+              const entry = {
+                ...entryBase,
+                status: 'fallback',
+                responseText: null,
+                engine: result?.engine || null,
+                model: result?.model || null,
+                provider: result?.provider || null,
+                fallback: true,
+                fallbackReason: result?.reason || 'free_llm_failed',
+                reverseFallback
+              };
+              try {
+                appendFreeLlmHistory(entry, freeLlmHistoryPath);
+              } catch (e) {
+                console.warn('[free-llm] fallback history write failed');
+              }
+              return { ok: false, entry, freeMeta };
+            };
+
+            if (preferFreeLlm && !isSlashCommandText(text)) {
+              const attempt = await attemptFreeLlm();
+              if (attempt.ok) {
+                const { entry, storageError, freeMeta } = attempt;
                 const [userTurn, assistantTurn] = freeHistoryToTurns([entry]);
                 sendJson(res, 200, {
                   ok: true,
@@ -2786,24 +2814,9 @@ export function createServer(options = {}) {
                 });
                 return;
               }
-
-              freeAttempt = {
-                ...entryBase,
-                status: 'fallback',
-                responseText: null,
-                engine: result?.engine || null,
-                model: result?.model || null,
-                provider: result?.provider || null,
-                fallback: true,
-                fallbackReason: result?.reason || 'free_llm_failed'
-              };
-              try {
-                appendFreeLlmHistory(freeAttempt, freeLlmHistoryPath);
-              } catch (e) {
-                console.warn('[free-llm] fallback history write failed');
-              }
+              freeAttempt = attempt.entry;
               console.warn(`[free-llm] free path failed (${freeAttempt.fallbackReason}); falling back to ${isDaemonConversation ? 'daemon' : 'tmux'}`);
-              freeMetaForResponse = freeMeta(freeAttempt);
+              freeMetaForResponse = attempt.freeMeta(freeAttempt);
             }
 
             const promptText = applyFreeLlmDirective(text, preferFreeLlm);
@@ -2821,6 +2834,36 @@ export function createServer(options = {}) {
                 sendJson(res, 200, { ok: true, bridge: 'daemon', session: resolvedSession, cid, model: data.model, preferFreeLlm, ...freeLlmResponseMeta });
               } catch (err) {
                 if (isQuotaErrorText(err?.message)) {
+                  if (!freeAttempt && !isSlashCommandText(text) && classifyFreeLlmRequest(text) !== 'sensitive') {
+                    const reverseAttempt = await attemptFreeLlm({ reverseFallback: true });
+                    if (reverseAttempt.ok) {
+                      const { entry, storageError, freeMeta } = reverseAttempt;
+                      const [userTurn, assistantTurn] = freeHistoryToTurns([entry]);
+                      sendJson(res, 200, {
+                        ok: true,
+                        bridge: 'free-llm',
+                        session: resolvedSession,
+                        cid,
+                        preferFreeLlm,
+                        responseText: entry.responseText,
+                        userTurn,
+                        turn: assistantTurn,
+                        fallbackFrom: 'agy_quota',
+                        freeLlm: { ...freeMeta(entry), reverseFallback: true, storageError }
+                      });
+                      return;
+                    }
+                    sendJson(res, 429, {
+                      ok: false,
+                      error: 'agy 쿼터/레이트리밋으로 무료 LLM 역방향 폴백을 시도했으나 함께 실패했습니다. 잠시 후 다시 시도하세요.',
+                      code: 'quota_or_rate_limit',
+                      session: resolvedSession,
+                      cid,
+                      preferFreeLlm,
+                      freeLlm: reverseAttempt.freeMeta(reverseAttempt.entry)
+                    });
+                    return;
+                  }
                   sendJson(res, 429, {
                     ok: false,
                     error: freeAttempt
