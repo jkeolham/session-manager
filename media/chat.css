@@ -443,6 +443,8 @@ hr.chat-divider {
 }
 
 /* Links */
+.chat-image { max-width: 100%; height: auto; border-radius: 8px; }
+.chat-image-blocked { opacity: 0.7; font-style: italic; }
 .chat-link {
   color: var(--link-color);
   text-decoration: none;

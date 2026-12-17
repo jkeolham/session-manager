@@ -277,6 +277,24 @@ function run() {
   const tableHtml = renderMarkdown('| a | 긴설명열 |\n|---|---|\n| 1 | 설명입니다 설명입니다 |');
   assert(tableHtml.includes('<colgroup>'), 'chat.js tables should carry bucketed colgroup widths');
 
+  // agy v1.6.0 sync (v1.3.85)
+  assert(js.includes('classifyMarkdownImageHref') && js.includes('markdown-image-blocked'), 'mobile.js should block remote-host/control-char file:// markdown images');
+  assert(js.includes("type: 'text', raw: '~'"), 'mobile.js should keep single tildes literal, only ~~strikethrough~~');
+  assert(js.includes('modelPickerRefreshTimer') && js.includes('setInterval(fetchServerModels, 30000)'), 'model picker should auto-refresh while open');
+  assert(js.includes('usageRefreshTimer') && js.includes('usageLoadInFlight'), 'usage sheet should auto-refresh while open without overlap');
+  assert(js.includes('모델 적용 저장이 15초'), 'bulk model apply save should time out after 15s');
+  assert(js.includes('quotaGuidanceText') && js.includes('모델 쿼터 도달'), 'quota errors should show guidance card instead of raw error');
+  assert(js.includes('fetchSessionsSeq') && js.includes('fetchServerModelsSeq'), 'session/model list refreshes should ignore stale responses');
+  assert(css.includes('.markdown-image'), 'mobile.css should style markdown images');
+  const tildeHtml = renderMarkdown('약 ~5K/d, 경로 ~/config/app.yaml, ~~취소~~, ~하나~');
+  assert(!tildeHtml.includes('<del>5K') && tildeHtml.includes('~5K/d') && tildeHtml.includes('~/config/app.yaml'), 'chat.js should keep single tildes literal');
+  assert(tildeHtml.includes('<del>취소</del>') && tildeHtml.includes('~하나~'), 'chat.js should render only double-tilde strikethrough');
+  const imgHtml = renderMarkdown('![원격](file://evil.example/a.png) ![로컬](file:///home/a/b.png) ![웹](https://x.test/a.png) ![제어](file:///home/a%00b.png)');
+  assert(imgHtml.includes('chat-image-blocked') && !imgHtml.includes('evil.example'), 'chat.js should block remote-host file:// images');
+  assert(!imgHtml.includes('%00'), 'chat.js should block control-char file:// images');
+  assert(imgHtml.includes('data-url="file:///home/a/b.png"'), 'chat.js should turn local file images into links');
+  assert(imgHtml.includes('<img class="chat-image" src="https://x.test/a.png"'), 'chat.js should render web images as img');
+
   console.log('✅ test-mobile-ui-assets passed!');
 }
 

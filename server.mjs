@@ -1982,7 +1982,14 @@ export function createServer(options = {}) {
           /\.p12$/i,
           /\.keystore$/i,
           /\.bash_history$/i,
-          /\.zsh_history$/i
+          /\.zsh_history$/i,
+          // agy v1.6.0: Antigravity OAuth·Remote Control 자격증명 파일은
+          // 넓은 파일 허용이 있어도 미리보기/다운로드로 열지 않는다.
+          /\/\.antigravity(\/|$)/i,
+          /\/\.config\/(antigravity|Antigravity)(\/|$)/i,
+          /\/(oauth_creds|google_accounts|credentials|credential|\.credentials|access_token|refresh_token)\.json$/i,
+          /\/remote[_-]?control[_-]?(credentials?|tokens?|auth)\.json$/i,
+          /\.oauth($|\.)/i
         ];
 
         if (sensitivePatterns.some(pat => pat.test(resolvedPath))) {

@@ -141,6 +141,30 @@ function parseMarkdownBlockquotes(text, quoteBlocks) {
 // agy v1.5.32: CommonMark 링크 title("..." / '...' / (...))이 목적지에 섞이지 않게 분리.
 // 입력은 escapeHtml을 거친 텍스트라 구분자가 &quot; / &#039; / &lt; &gt; 형태다.
 // 꺾쇠 목적지(공백 포함 경로), 균형 괄호, 이스케이프된 대괄호도 처리한다.
+// agy v1.6.0: 마크다운 이미지 file:// 원격 호스트·제어문자 차단.
+// 입력은 escapeHtml을 거친 텍스트다. 로컬 file 이미지는 링크로, 차단은 alt 텍스트만 남긴다.
+function replaceMarkdownImages(escapedText) {
+  const imageRegex = /!\[((?:\\.|[^\]\\])*)\]\(\s*(?:&lt;(.+?)&gt;|((?:\\.|[^()\s]|\([^()\s]*\))+))(?:\s+(?:&quot;.+?&quot;|&#039;.+?&#039;|\([^)]*\)))?\s*\)/g;
+  return escapedText.replace(imageRegex, (match, label, angleHref, bareHref) => {
+    const href = (angleHref || bareHref || '').replace(/\\([()\[\]])/g, '$1');
+    const decoded = href.replace(/&amp;/g, '&');
+    if (/[\u0000-\u001f\u007f]/.test(decoded) || /%(?:0[0-9a-f]|1[0-9a-f]|7f)/i.test(decoded)
+        || /^(?:javascript|vbscript):/i.test(decoded.trim())) {
+      return `<span class="chat-image-blocked">${label}</span>`;
+    }
+    const fileHost = decoded.match(/^file:\/\/([^/]*)/i);
+    if (fileHost) {
+      const host = fileHost[1].toLowerCase();
+      if (host !== '' && host !== 'localhost') return `<span class="chat-image-blocked">${label}</span>`;
+      return `<a href="${href}" class="chat-link" data-url="${href}">${label || '이미지'}</a>`;
+    }
+    if (/^file:/i.test(decoded)) {
+      return `<a href="${href}" class="chat-link" data-url="${href}">${label || '이미지'}</a>`;
+    }
+    return `<img class="chat-image" src="${href}" alt="${label}" loading="lazy" />`;
+  });
+}
+
 function replaceMarkdownLinks(escapedText) {
   const linkRegex = /\[((?:\\.|[^\]\\])+)\]\(\s*(?:&lt;(.+?)&gt;|((?:\\.|[^()\s]|\([^()\s]*\))+))(?:\s+(?:&quot;(.+?)&quot;|&#039;(.+?)&#039;|\(([^)\n]*)\)))?\s*\)/g;
   return escapedText.replace(linkRegex, (match, label, angleHref, bareHref, dqTitle, sqTitle, parenTitle) => {
@@ -208,8 +232,10 @@ function parseMarkdownTables(text, tableBlocks) {
       // Unescape <br> or <br/> so line breaks inside cells render as actual HTML line breaks!
       s = s.replace(/&lt;br\s*\/?&gt;/gi, '<br/>');
       s = s.replace(/`([^`]+)`/g, '<code class="code-pill">$1</code>');
+      s = s.replace(/~~([^~\n]+)~~/g, '<del>$1</del>');
       s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
       s = s.replace(/(?<!\*)\*([^\*\n]+)\*(?!\*)/g, '<em>$1</em>');
+      s = replaceMarkdownImages(s);
       s = replaceMarkdownLinks(s);
       return s;
     };
@@ -291,7 +317,8 @@ function renderMarkdown(rawText) {
   // 7. Dividers
   text = text.replace(/^(?:---|[*]{3}|_{3})\s*$/gim, '<hr class="chat-divider" />');
 
-  // 8. Links & pills
+  // 8. Links & pills (이미지 먼저: ![alt](url)이 링크로 새지 않게)
+  text = replaceMarkdownImages(text);
   text = replaceMarkdownLinks(text);
   text = text.replace(/`([^`]+)`/g, '<code class="code-pill">$1</code>');
 
@@ -300,7 +327,8 @@ function renderMarkdown(rawText) {
   text = text.replace(/(<li class="chat-li">[\s\S]*?<\/li>)/gim, '<ul class="chat-ul">$1</ul>');
   text = text.replace(/<\/ul>\s*<ul class="chat-ul">/gim, '');
 
-  // 10. Bold & Italic
+  // 10. Bold & Italic (agy v1.6.0: 단일 물결표는 리터럴, ~~취소선~~만 인정)
+  text = text.replace(/~~([^~\n]+)~~/g, '<del>$1</del>');
   text = text.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   text = text.replace(/(?<!\*)\*([^\*\n]+)\*(?!\*)/g, '<em>$1</em>');
 

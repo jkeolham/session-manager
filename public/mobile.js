@@ -102,13 +102,64 @@
       .replace(/'/g, '&#39;');
   }
 
+  // agy v1.6.0: 마크다운 이미지 file:// 원격 호스트·제어문자 차단.
+  // 로컬 file 이미지는 브라우저가 직접 못 여므로 파일 미리보기 링크로 바꾼다.
+  function classifyMarkdownImageHref(href) {
+    const raw = String(href || '');
+    if (/[\u0000-\u001f\u007f]/.test(raw) || /%(?:0[0-9a-f]|1[0-9a-f]|7f)/i.test(raw)) return 'blocked';
+    if (/^(?:javascript|vbscript):/i.test(raw.trim())) return 'blocked';
+    const fileHost = raw.match(/^file:\/\/([^/]*)/i);
+    if (fileHost) {
+      const host = fileHost[1].toLowerCase();
+      return (host === '' || host === 'localhost') ? 'local-file' : 'blocked';
+    }
+    if (/^file:/i.test(raw)) return 'local-file';
+    return 'remote';
+  }
+
+  // agy v1.6.0: 쿼터 오류 원문에서 리셋 시각만 뽑아 안내 문구에 붙인다.
+  function quotaResetLabel(msg) {
+    const m = String(msg || '').match(/\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?/);
+    if (!m) return '';
+    const d = new Date(m[0].replace(' ', 'T'));
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  }
+  function quotaGuidanceText(msg) {
+    const reset = quotaResetLabel(msg);
+    return '모델 쿼터에 도달했습니다. 다른 모델을 선택하거나 쿼터 초기화를 기다려 주세요.'
+      + (reset ? ` (초기화 예정: ${reset})` : '');
+  }
+
   // --- Markdown Parser with Marked.js & GFM Support (Dashboard Grade) ---
   if (typeof marked !== 'undefined' && marked.use) {
     const defaultTable = marked.Renderer.prototype.table;
     marked.use({
       gfm: true,
       breaks: true,
+      tokenizer: {
+        // agy v1.6.0: 단일 물결표(~5K/d, ~/경로)는 리터럴로 두고 ~~취소선~~만 인정한다.
+        del(src) {
+          const m = /^~~(?=[^\s~])((?:\\[\s\S]|[^\\])*?(?:\\[\s\S]|[^\s~\\]))~~(?=[^~]|$)/.exec(src);
+          if (m) return { type: 'del', raw: m[0], text: m[1], tokens: this.lexer.inlineTokens(m[1]) };
+          if (src.startsWith('~')) return { type: 'text', raw: '~', text: '~' };
+          return false;
+        }
+      },
       renderer: {
+        image(token) {
+          const href = token.href || '';
+          const alt = token.text || '';
+          const kind = classifyMarkdownImageHref(href);
+          if (kind === 'blocked') {
+            return `<span class="markdown-image-blocked">${escapeHtml(alt)}</span>`;
+          }
+          if (kind === 'local-file') {
+            return `<a class="markdown-link file-preview-link" href="#" data-file-path="${escapeHtml(href)}"><span class="link-icon-nowrap"><span class="file-icon">🖼️</span>&nbsp;</span>${escapeHtml(alt || '이미지')}</a>`;
+          }
+          const title = token.title ? ` title="${escapeHtml(token.title)}"` : '';
+          return `<img class="markdown-image" src="${escapeHtml(href)}" alt="${escapeHtml(alt)}"${title} loading="lazy">`;
+        },
         table(token) {
           const html = defaultTable.call(this, token);
           // agy v1.5.32: 헤더·완성 행 기준 열 너비를 5% 단위로 양자화해
@@ -259,6 +310,7 @@
     parsed = parsed.replace(/^\|(.+)\|\r?\n\|([-: |]+)\|\r?\n((?:\|.*\|\r?\n?)*)/gm, (match, headerLine, alignLine, bodyLines) => {
       const formatCell = (c) => {
         let t = escapeHtml(c);
+        t = t.replace(/~~([^~\n]+)~~/g, '<del>$1</del>');
         t = t.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
         t = t.replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
         t = t.replace(/`([^`\n]+)`/g, '<code>$1</code>');
@@ -278,6 +330,17 @@
     parsed = parsed.replace(/^---$/gim, '<hr>');
 
     // 4. Inline formatting
+    // agy v1.6.0: 폴백 파서도 이미지 file:// 원격 호스트·제어문자를 차단하고,
+    // 단일 물결표는 리터럴로 두며 ~~취소선~~만 인정한다.
+    parsed = parsed.replace(/!\[((?:\\.|[^\]\\])*)\]\(\s*(?:<([^>\n]+)>|((?:\\.|[^()\s]|\([^()\s]*\))+))(?:\s+(?:"[^"\n]*"|'[^'\n]*'|\([^)\n]*\)))?\s*\)/g,
+      (m, label, angleHref, bareHref) => {
+        const href = (angleHref || bareHref || '').replace(/\\([()\[\]])/g, '$1');
+        const kind = classifyMarkdownImageHref(href);
+        if (kind === 'blocked') return `<span class="markdown-image-blocked">${escapeHtml(label)}</span>`;
+        if (kind === 'local-file') return `<a class="markdown-link file-preview-link" href="#" data-file-path="${escapeHtml(href)}">${escapeHtml(label || '이미지')}</a>`;
+        return `<img class="markdown-image" src="${escapeHtml(href)}" alt="${escapeHtml(label)}" loading="lazy">`;
+      });
+    parsed = parsed.replace(/~~([^~\n]+)~~/g, '<del>$1</del>');
     parsed = parsed.replace(/`([^`\n]+)`/g, (m, c) => `<code>${escapeHtml(c)}</code>`);
     parsed = parsed.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
     parsed = parsed.replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
@@ -545,11 +608,14 @@
     drawerBackdrop.classList.remove('active');
   }
 
+  let fetchSessionsSeq = 0; // agy v1.6.0: 목록 갱신 경합 시 최신 응답만 반영
   async function fetchSessions() {
+    const seq = ++fetchSessionsSeq;
     try {
       const res = await fetch('/api/sessions');
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
+      if (seq !== fetchSessionsSeq) return; // 더 새 요청이 진행 중이면 낡은 응답 폐기
       allSessions = {
         agy: data.agy || [],
         claude: data.claude || [],
@@ -570,6 +636,7 @@
 
       renderSessionList();
     } catch (err) {
+      if (seq !== fetchSessionsSeq) return;
       console.error('Failed to load sessions:', err);
       sessionListEl.innerHTML = `<div class="empty-state"><p>세션을 불러오지 못했습니다.</p></div>`;
     }
@@ -1925,14 +1992,22 @@
       const errMsg = (turn.errorMessage || content || '요청 처리 중 오류가 발생했습니다.').trim();
       const errCodeLabel = turn.errorCode ? `HTTP ${turn.errorCode}` : 'ERROR';
       const isQuotaOrModelErr = /429|quota|limit|switch to gemini|exhausted|model/i.test(errMsg + ' ' + (turn.shortError || ''));
+      // agy v1.6.0: 리셋 시각 없는 쿼터 오류는 원시 오류 대신 안내 카드로 보여준다.
+      const isQuotaErr = /429|quota|exhausted|usage limit|쿼터/i.test(errMsg + ' ' + (turn.shortError || ''));
       bodyHtml += `
-        <div class="turn-error-card" data-step-index="${turn.index || ''}">
+        <div class="turn-error-card${isQuotaErr ? ' quota-error-card' : ''}" data-step-index="${turn.index || ''}">
           <div class="turn-error-header">
             <span class="turn-error-icon">⚠️</span>
-            <span class="turn-error-title">실행 오류</span>
+            <span class="turn-error-title">${isQuotaErr ? '모델 쿼터 도달' : '실행 오류'}</span>
             <span class="turn-error-badge">${escapeHtml(errCodeLabel)}</span>
           </div>
-          <div class="turn-error-msg">${escapeHtml(errMsg)}</div>
+          <div class="turn-error-msg">${escapeHtml(isQuotaErr ? quotaGuidanceText(errMsg) : errMsg)}</div>
+          ${isQuotaErr ? `
+          <details class="turn-error-details">
+            <summary>원본 오류 보기</summary>
+            <pre class="turn-error-pre">${escapeHtml(errMsg)}</pre>
+          </details>
+          ` : ''}
           ${turn.errorId ? `<div class="turn-error-id">Error ID: ${escapeHtml(turn.errorId)}</div>` : ''}
           ${turn.fullError ? `
           <details class="turn-error-details">
@@ -3230,7 +3305,7 @@
           currentSession.isRunning = false;
           currentSession.status = 'CASCADE_RUN_STATUS_IDLE';
         }
-        showToast(msg);
+        showToast(quotaGuidanceText(msg));
         if (typeof openModelPicker === 'function') {
           openModelPicker();
         }
@@ -4886,10 +4961,14 @@
     }
   }
 
+  let modelPickerRefreshTimer = null;
   function openModelPicker() {
     updateEffortControlUI();
     renderModelList();
     fetchServerModels();
+    // agy v1.6.0: 선택창이 열려 있는 동안 모델/쿼터 정보를 주기적으로 새로고침한다.
+    if (modelPickerRefreshTimer) clearInterval(modelPickerRefreshTimer);
+    modelPickerRefreshTimer = setInterval(fetchServerModels, 30000);
     if (modelPickerSheet) {
       modelPickerSheet.classList.add('visible');
       modelPickerSheet.classList.add('open');
@@ -4901,6 +4980,7 @@
   }
 
   function closeModelPicker() {
+    if (modelPickerRefreshTimer) { clearInterval(modelPickerRefreshTimer); modelPickerRefreshTimer = null; }
     if (modelPickerSheet) {
       modelPickerSheet.classList.remove('visible');
       modelPickerSheet.classList.remove('open');
@@ -4973,11 +5053,15 @@
     });
   }
 
+  let fetchServerModelsSeq = 0;
   async function fetchServerModels() {
+    const seq = ++fetchServerModelsSeq;
     try {
       const res = await fetch('/api/models');
+      if (seq !== fetchServerModelsSeq) return;
       if (res.ok) {
         const data = await res.json();
+        if (seq !== fetchServerModelsSeq) return;
         if (data && Array.isArray(data.models) && data.models.length > 0) {
           availableModels = data.models.map(m => ({
             ...m,
@@ -5042,16 +5126,30 @@
       const origText = btn.textContent;
       btn.textContent = '적용 중...';
       try {
-        const res = await fetch('/api/models/apply-all', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            modelId: targetModel.id,
-            model: targetModel.model,
-            displayName: targetModel.displayName,
-            effort
-          })
-        });
+        // agy v1.6.0: 모델 적용 저장이 멈춰도 15초 뒤 풀려 다음 설정을 막지 않는다.
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 15000);
+        let res;
+        try {
+          res = await fetch('/api/models/apply-all', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
+            body: JSON.stringify({
+              modelId: targetModel.id,
+              model: targetModel.model,
+              displayName: targetModel.displayName,
+              effort
+            })
+          });
+        } catch (fetchErr) {
+          if (fetchErr && fetchErr.name === 'AbortError') {
+            throw new Error('모델 적용 저장이 15초 안에 끝나지 않아 중단했습니다. 다시 시도해 주세요.');
+          }
+          throw fetchErr;
+        } finally {
+          clearTimeout(timer);
+        }
         const data = await res.json().catch(() => ({}));
         if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
 
@@ -5345,9 +5443,14 @@
       usageModalBackdrop.classList.add('open');
     }
     loadUsageData();
+    // agy v1.6.0: 사용량 창이 열려 있는 동안 쿼터를 주기적으로 새로고침한다.
+    if (usageRefreshTimer) clearInterval(usageRefreshTimer);
+    usageRefreshTimer = setInterval(loadUsageData, 30000);
   }
 
+  let usageRefreshTimer = null;
   function closeUsageModal() {
+    if (usageRefreshTimer) { clearInterval(usageRefreshTimer); usageRefreshTimer = null; }
     if (usageModalSheet) {
       usageModalSheet.classList.remove('visible');
       usageModalSheet.classList.remove('open');
@@ -5360,7 +5463,18 @@
 
   let lastUsageData = null; // agy v1.5.31: 새로고침 실패 시 기존 사용량 표시 유지
 
+  let usageLoadInFlight = false;
   async function loadUsageData() {
+    if (!usageSheetContent || usageLoadInFlight) return;
+    usageLoadInFlight = true;
+    try {
+      await loadUsageDataInner();
+    } finally {
+      usageLoadInFlight = false;
+    }
+  }
+
+  async function loadUsageDataInner() {
     if (!usageSheetContent) return;
     if (!lastUsageData) {
       usageSheetContent.innerHTML = `

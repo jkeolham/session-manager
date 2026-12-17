@@ -1,5 +1,16 @@
 # Session Manager Changelog
 
+## [v1.3.85] - 2026-12-18
+### 🔄 기준 agy 버전: v1.6.0 (UI/대시보드 관련 32건 점검·반영)
+- **단일 물결표 리터럴 유지** (`public/mobile.js` marked 토크나이저, 폴백 파서, `media/chat.js`): `~5K/d`·`~/경로`·`~하나~`는 취소선이 되지 않고 `~~취소선~~`만 인정
+- **마크다운 이미지 `file://` 보안** (`public/mobile.js`, `media/chat.js`, CSS): 원격 호스트·제어문자(`%00` 등) `file://` 이미지 차단(alt만 표시), 로컬 `file://` 이미지는 파일 미리보기 링크로 전환, 웹 이미지는 정상 렌더링
+- **모델/사용량 창 자동 새로고침** (`public/mobile.js`): 모델 선택창·사용량 창이 열려 있는 동안 30초 주기로 모델/쿼터 재조회, 닫으면 중단, 겹침·낡은 응답 가드(`fetchServerModelsSeq`, `usageLoadInFlight`)
+- **모델 적용 저장 15초 타임아웃** (`public/mobile.js`): 일괄 모델 적용(`apply-all`) 저장이 멈춰도 15초 뒤 중단해 다음 설정을 막지 않음
+- **쿼터 오류 안내 카드** (`public/mobile.js`): 리셋 시각이 없어도 원시 오류 대신 "모델 쿼터 도달" 안내와 모델 변경 버튼 표시, 리셋 시각이 있으면 함께 표기, 원본 오류는 접힌 상세로 유지. 전송 실패 토스트도 같은 안내 문구 사용
+- **세션 목록 갱신 경합 가드** (`public/mobile.js`): 겹친 `fetchSessions` 응답 중 최신 것만 목록에 반영해 낡은 응답이 덮어쓰지 않음
+- **자격증명 파일 차단 확대** (`server.mjs` `/api/file`): Antigravity OAuth·Remote Control 자격증명(`oauth_creds.json`, `.config/antigravity`, `.antigravity`, `credentials.json` 등)을 미리보기/다운로드에서 403 차단
+- 미적용: Agent View·`--hub`·`/btw`·Business 음성 딕테이션·서브에이전트 비대화형·headless RC 목록 제외·Auto MCP 승인·`/mcp` 정렬/MCP 이름 검증·paused cloud 환경·`/diff`·unread 재등장·URL 와일드카드·WebRTC 재등록·cloud 대화 생성/로그인 모드·`/swarm`·플러그인 중복·`--hub` 플랜 등 agy 내부 동작은 세션 매니저 표면 없음. 브라우저 Notification 승인 프롬프트 키잉은 Notification 표면 자체가 없어 미적용, needs-you 카운터는 목록 API에 질문 대기 데이터가 없어 미적용, 긴 대화 스트리밍은 이미 마지막 턴만 병합·증분 렌더링이라 기존 동작 유지, Review diff는 단일 조회라 동시성 제한 표면 없음, 음성 오류는 브라우저 Web Speech 분류 안내가 이미 있음
+
 ## [v1.3.84] - 2026-12-17
 ### 🔄 기준 agy 버전: v1.5.32 (UI/대시보드 관련 22건 점검·반영)
 - **이미지 첨부 압축 2000px·3.75MiB** (`public/mobile.js`): 예산 내 PNG는 재인코딩 생략, 초과 시 2000px로 축소해 JPEG로 변환하고 파일명·MIME(`image/jpeg`) 갱신

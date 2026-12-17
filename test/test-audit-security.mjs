@@ -4,6 +4,8 @@ import path from 'node:path';
 import assert from 'node:assert';
 import { createServer } from '../server.mjs';
 
+const HOME_DIR = process.env.HOME || '/home/ttolmany';
+
 async function runAuditRegressionTests() {
   const PORT = 8891;
   const server = await createServer({ port: PORT, bindHost: '127.0.0.1' });
@@ -91,12 +93,12 @@ async function runAuditRegressionTests() {
     console.log('✅ /api/file Path Traversal Defense test passed: External paths returned 403');
 
     // 8. Test /api/file: Sensitive credential file access should return 403
-    const sensitiveRes = await fetch(`http://127.0.0.1:${PORT}/api/file?path=/home/ttolmany/.ssh/id_rsa`);
+    const sensitiveRes = await fetch(`http://127.0.0.1:${PORT}/api/file?path=${HOME_DIR}/.ssh/id_rsa`);
     assert.strictEqual(sensitiveRes.status, 403);
     console.log('✅ /api/file Sensitive File Defense test passed: .ssh path returned 403');
 
     // 9. Test /api/file: Non-existent file should return 404
-    const notFoundRes = await fetch(`http://127.0.0.1:${PORT}/api/file?path=/home/ttolmany/test_non_existent_${Date.now()}.md`);
+    const notFoundRes = await fetch(`http://127.0.0.1:${PORT}/api/file?path=${HOME_DIR}/test_non_existent_${Date.now()}.md`);
     assert.strictEqual(notFoundRes.status, 404);
     console.log('✅ /api/file Not Found test passed: Non-existent file returned 404');
 
@@ -167,7 +169,19 @@ async function runAuditRegressionTests() {
     assert.strictEqual(nulRes.status, 400, 'NUL in cid must return 400');
     console.log('✅ RPC Validation test passed: control chars in cid returned 400');
 
-    console.log('\n🎉 ALL 14 AUDIT SECURITY REGRESSION TESTS PASSED!');
+    // 15. agy v1.6.0: Antigravity OAuth / Remote Control credential files blocked in /api/file
+    for (const p of [
+      `${HOME_DIR}/.gemini/oauth_creds.json`,
+      `${HOME_DIR}/.config/antigravity/credentials.json`,
+      `${HOME_DIR}/.antigravity/remote-control-token.json`,
+      `${HOME_DIR}/work/credentials.json`
+    ]) {
+      const r = await fetch(`http://127.0.0.1:${PORT}/api/file?path=${encodeURIComponent(p)}`);
+      assert.strictEqual(r.status, 403, `credential path must return 403: ${p}`);
+    }
+    console.log('✅ Credential File Defense test passed: OAuth/RC credential paths returned 403');
+
+    console.log('\n🎉 ALL 15 AUDIT SECURITY REGRESSION TESTS PASSED!');
   } finally {
     server.close();
   }
