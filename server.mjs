@@ -3437,13 +3437,19 @@ export function createServer(options = {}) {
         if (fs.existsSync(normalized) && fs.statSync(normalized).isFile()) {
           const ext = path.extname(normalized).toLowerCase();
           const mime = MIME_TYPES[ext] || 'application/octet-stream';
-          res.writeHead(200, {
+          const staticHeaders = {
             'Content-Type': mime,
             'Cache-Control': 'no-cache, no-store, must-revalidate',
             'Pragma': 'no-cache',
             'Expires': '0',
             'Access-Control-Allow-Origin': '*'
-          });
+          };
+          // agy v1.6.1: HTML 문서에 img-src CSP를 걸어 비루프백 http:// 평문 이미지를 차단한다.
+          if (ext === '.html' || ext === '.htm') {
+            staticHeaders['Content-Security-Policy'] =
+              "img-src 'self' https: data: blob: http://localhost:* http://*.localhost:* http://127.0.0.1:*";
+          }
+          res.writeHead(200, staticHeaders);
           if (req.method === 'HEAD') {
             res.end();
             return;
@@ -3459,7 +3465,10 @@ export function createServer(options = {}) {
             'Content-Type': 'text/html; charset=utf-8',
             'Cache-Control': 'no-cache, no-store, must-revalidate',
             'Pragma': 'no-cache',
-            'Expires': '0'
+            'Expires': '0',
+            // agy v1.6.1: img-src CSP (위 정적 HTML 응답과 동일)
+            'Content-Security-Policy':
+              "img-src 'self' https: data: blob: http://localhost:* http://*.localhost:* http://127.0.0.1:*"
           });
           if (req.method === 'HEAD') {
             res.end();

@@ -1,5 +1,13 @@
 # Session Manager Changelog
 
+## [v1.3.86] - 2026-12-20
+### 🔄 기준 agy 버전: v1.6.1 (UI/대시보드 관련 16건 점검·반영)
+- **마크다운 링크 보안** (`public/mobile.js` marked·폴백 파서, `media/chat.js`): http/https(비루프백)·상대경로·mailto만 열고 `javascript:`·`data:` 등 위험 스킴, 루프백·미지정 주소(`localhost`·`127.*`·`0.0.0.0`·`[::]`), 원격 호스트 `file://`는 클릭 불가 텍스트로 표시. 제목이 없으면 목적지를 title로 보여 호버에서 확인 가능
+- **평문 이미지 차단 + img-src CSP** (`public/mobile.js`, `media/chat.js`, `server.mjs`): 비루프백 `http://` 이미지를 렌더링에서 차단하고(https·data·blob·상대경로·루프백 http 유지), HTML 응답에 `img-src 'self' https: data: blob: http://localhost:* http://*.localhost:* http://127.0.0.1:*` CSP 적용
+- **첨부 전용(미디어만) 턴 표시·복원** (`public/mobile.js`): 텍스트 없는 대기열 카드·답장 미리보기에 `(첨부 미디어)` 표시, 되돌리기 메뉴를 첨부 전용 턴에도 열고 텍스트와 첨부 파일을 입력창으로 함께 복원
+- **chat.js 수식 가드·코드 복사** (`media/chat.js`): 셸 변수(`$HOME/bin`)·URL(`$host:8789/path`)을 수식으로 오인하지 않게 mobile.js와 같은 가드 적용, 코드 블록 연속 빈 줄 보존 및 `textContent` 기반 복사
+- 미적용: `Shift+Backspace`(브라우저 textarea 기본 삭제 동작과 동일), `read_file` 줄번호·멀티모달 옵션, 서브에이전트 `type: role` 라벨·`/agents`, 대화 목록 캐시(목록 API 구조상 해당 표면 없음), `/upgrade`·PLAN 요금제 표면, 플러그인 마켓플레이스 로고, OAuth/MCP 인증·WIF SSO, rxvt 마우스, 계정 상태 새로고침 크래시(모델·사용량 창 경합 가드 기존 적용) 등 agy 내부 동작은 세션 매니저 표면이 없어 미적용. 대기열 후속 메시지는 전송 시점의 선택 모델을 읽으므로 모델 변경 반영은 기존 동작 유지
+
 ## [v1.3.85] - 2026-12-18
 ### 🔄 기준 agy 버전: v1.6.0 (UI/대시보드 관련 32건 점검·반영)
 - **단일 물결표 리터럴 유지** (`public/mobile.js` marked 토크나이저, 폴백 파서, `media/chat.js`): `~5K/d`·`~/경로`·`~하나~`는 취소선이 되지 않고 `~~취소선~~`만 인정

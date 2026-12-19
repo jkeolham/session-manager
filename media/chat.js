@@ -161,8 +161,48 @@ function replaceMarkdownImages(escapedText) {
     if (/^file:/i.test(decoded)) {
       return `<a href="${href}" class="chat-link" data-url="${href}">${label || '이미지'}</a>`;
     }
+    // agy v1.6.1: 비루프백 http:// 평문 이미지는 차단한다.
+    if (/^http:\/\//i.test(decoded.trim()) && !isLoopbackChatHost(chatUrlHost(decoded))) {
+      return `<span class="chat-image-blocked">${label}</span>`;
+    }
     return `<img class="chat-image" src="${href}" alt="${label}" loading="lazy" />`;
   });
+}
+
+// agy v1.6.1: 링크·이미지 목적지 검증용 호스트 판정 (mobile.js와 같은 기준).
+function chatUrlHost(raw) {
+  const m = String(raw || '').trim().match(/^(?:[a-z][a-z0-9+.-]*:)?\/\/([^/?#]+)/i);
+  if (!m) return '';
+  let authority = m[1];
+  const at = authority.lastIndexOf('@');
+  if (at >= 0) authority = authority.slice(at + 1);
+  if (authority.startsWith('[')) {
+    const end = authority.indexOf(']');
+    return (end > 0 ? authority.slice(1, end) : authority).toLowerCase();
+  }
+  return authority.split(':')[0].toLowerCase();
+}
+function isLoopbackChatHost(host) {
+  const h = String(host || '').toLowerCase();
+  return h === 'localhost' || h.endsWith('.localhost')
+    || /^127(?:\.\d{1,3}){3}$/.test(h)
+    || h === '0.0.0.0' || h === '::1' || h === '::';
+}
+function classifyChatLinkHref(href) {
+  const raw = String(href || '').trim();
+  if (!raw || /[\u0000-\u001f\u007f]/.test(raw) || /%(?:0[0-9a-f]|1[0-9a-f]|7f)/i.test(raw)) return 'blocked';
+  const fileHost = raw.match(/^file:\/\/([^/]*)/i);
+  if (fileHost) {
+    const host = fileHost[1].toLowerCase();
+    return (host === '' || host === 'localhost') ? 'file' : 'blocked';
+  }
+  if (/^file:/i.test(raw) || raw.startsWith('/home/') || raw.startsWith('/tmp/')) return 'file';
+  if (/^(?:#|\/|\.\/|\.\.\/|\?)/.test(raw)) return 'internal';
+  if (/^mailto:/i.test(raw)) return 'external';
+  if (/^(?:https?:)?\/\//i.test(raw)) {
+    return isLoopbackChatHost(chatUrlHost(raw)) ? 'blocked' : 'external';
+  }
+  return 'blocked';
 }
 
 function replaceMarkdownLinks(escapedText) {
@@ -171,7 +211,11 @@ function replaceMarkdownLinks(escapedText) {
     const href = (angleHref || bareHref || '').replace(/\\([()\[\]])/g, '$1');
     const title = dqTitle || sqTitle || parenTitle || '';
     const cleanLabel = label.replace(/\\([\[\]])/g, '$1');
-    const titleAttr = title ? ` title="${title}"` : '';
+    // agy v1.6.1: 위험 스킴·루프백 링크는 클릭 불가로 두고, 목적지를 title로 보여준다.
+    const titleAttr = ` title="${title || href}"`;
+    if (classifyChatLinkHref(href.replace(/&amp;/g, '&')) === 'blocked') {
+      return `<span class="chat-link-blocked"${titleAttr}>${cleanLabel}</span>`;
+    }
     return `<a href="${href}" class="chat-link" data-url="${href}"${titleAttr}>${cleanLabel}</a>`;
   });
 }
@@ -272,7 +316,8 @@ function renderMarkdown(rawText) {
   const codeBlocks = [];
   let text = rawText.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (match, lang, code) => {
     const id = `__CODE_BLOCK_${codeBlocks.length}__`;
-    codeBlocks.push({ lang: lang || 'text', code: escapeHtml(code.trim()) });
+    // agy v1.6.1: 코드 블록 앞뒤·연속 빈 줄을 보존한다(말미 개행 1개만 제거).
+    codeBlocks.push({ lang: lang || 'text', code: escapeHtml(code.replace(/\n$/, '')) });
     return `\n\n${id}\n\n`;
   });
 
@@ -288,6 +333,10 @@ function renderMarkdown(rawText) {
   text = text.replace(/(?<!\$)\$(?!\$)([^\$\n]+?)(?<!\$)\$(?!\$)/g, (m, expr) => {
     const trimmed = expr.trim();
     if (/^\d+(?:\.\d+)?$/.test(trimmed)) return m;
+    // agy v1.6.1: 셸 변수·URL/경로 패턴은 수식으로 오인하지 않는다(mobile.js와 같은 가드).
+    if (/^[A-Za-z_][A-Za-z0-9_]*(?:\/[A-Za-z0-9_\-\.]+)+$/.test(trimmed)) return m;
+    if (/^[A-Za-z_][A-Za-z0-9_]*:[0-9]+(?:\/[A-Za-z0-9_\-\.]+)*$/.test(trimmed)) return m;
+    if (expr.includes('://') || (expr.includes('/') && !expr.includes('\\'))) return m;
     const id = `__MATH_BLOCK_${mathBlocks.length}__`;
     mathBlocks.push(renderMathExpression(trimmed, false));
     return id;
@@ -923,7 +972,8 @@ if (isBrowser) {
       if (wrap) {
         const codeEl = wrap.querySelector('code');
         if (codeEl) {
-          navigator.clipboard.writeText(codeEl.innerText);
+          // agy v1.6.1: innerText의 연속 빈 줄 축소를 피해 textContent로 복사한다.
+          navigator.clipboard.writeText((codeEl.textContent || '').replace(/\n$/, ''));
           const original = copyBtn.textContent;
           copyBtn.textContent = '✓ 복사됨';
           setTimeout(() => { copyBtn.textContent = original; }, 1500);

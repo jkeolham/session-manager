@@ -2378,6 +2378,7 @@ details.work-process-block[open] .claude-pill-arrow {
 /* Error Card & Retry Action (aligned with agy Dashboard) */
 .markdown-image { max-width: 100%; height: auto; border-radius: 8px; }
 .markdown-image-blocked { color: #9aa0a6; font-style: italic; }
+.markdown-link-blocked { color: #9aa0a6; text-decoration: line-through dotted; }
 .turn-error-card {
   background: rgba(242, 139, 130, 0.08);
   border: 1px solid rgba(242, 139, 130, 0.32);

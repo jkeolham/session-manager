@@ -104,6 +104,25 @@
 
   // agy v1.6.0: 마크다운 이미지 file:// 원격 호스트·제어문자 차단.
   // 로컬 file 이미지는 브라우저가 직접 못 여므로 파일 미리보기 링크로 바꾼다.
+  // agy v1.6.1: 비루프백 http:// 평문 이미지도 차단한다(https·data·blob·상대경로·루프백 http는 유지).
+  function markdownUrlHost(raw) {
+    const m = String(raw || '').trim().match(/^(?:[a-z][a-z0-9+.-]*:)?\/\/([^/?#]+)/i);
+    if (!m) return '';
+    let authority = m[1];
+    const at = authority.lastIndexOf('@');
+    if (at >= 0) authority = authority.slice(at + 1);
+    if (authority.startsWith('[')) {
+      const end = authority.indexOf(']');
+      return (end > 0 ? authority.slice(1, end) : authority).toLowerCase();
+    }
+    return authority.split(':')[0].toLowerCase();
+  }
+  function isLoopbackHost(host) {
+    const h = String(host || '').toLowerCase();
+    return h === 'localhost' || h.endsWith('.localhost')
+      || /^127(?:\.\d{1,3}){3}$/.test(h)
+      || h === '0.0.0.0' || h === '::1' || h === '::';
+  }
   function classifyMarkdownImageHref(href) {
     const raw = String(href || '');
     if (/[\u0000-\u001f\u007f]/.test(raw) || /%(?:0[0-9a-f]|1[0-9a-f]|7f)/i.test(raw)) return 'blocked';
@@ -114,7 +133,21 @@
       return (host === '' || host === 'localhost') ? 'local-file' : 'blocked';
     }
     if (/^file:/i.test(raw)) return 'local-file';
+    if (/^http:\/\//i.test(raw.trim()) && !isLoopbackHost(markdownUrlHost(raw))) return 'blocked';
     return 'remote';
+  }
+  // agy v1.6.1: 마크다운 링크는 http/https(비루프백)·상대경로·mailto만 열고,
+  // javascript/data 등 위험 스킴과 루프백·미지정 주소는 클릭 불가 텍스트로 둔다.
+  // 보는 기기의 루프백은 N100이 아니므로 원격 화면에서 여는 것은 오작동·오인 대상이다.
+  function classifyMarkdownLinkHref(href) {
+    const raw = String(href || '').trim();
+    if (!raw || /[\u0000-\u001f\u007f]/.test(raw) || /%(?:0[0-9a-f]|1[0-9a-f]|7f)/i.test(raw)) return 'blocked';
+    if (/^(?:#|\/|\.\/|\.\.\/|\?)/.test(raw)) return 'internal';
+    if (/^mailto:/i.test(raw)) return 'external';
+    if (/^(?:https?:)?\/\//i.test(raw)) {
+      return isLoopbackHost(markdownUrlHost(raw)) ? 'blocked' : 'external';
+    }
+    return 'blocked';
   }
 
   // agy v1.6.0: 쿼터 오류 원문에서 리셋 시각만 뽑아 안내 문구에 붙인다.
@@ -199,6 +232,11 @@
           const text = this.parser.parseInline(token.tokens);
 
           // Local file link detection (file:// scheme or local filesystem paths)
+          // agy v1.6.1: 원격 호스트 file://는 미리보기로 열지 않는다.
+          const fileHostMatch = href.match(/^file:\/\/([^/]*)/i);
+          if (fileHostMatch && fileHostMatch[1] && fileHostMatch[1].toLowerCase() !== 'localhost') {
+            return `<span class="markdown-link-blocked" title="${escapeHtml(href)}">${text}</span>`;
+          }
           const isFile = href.startsWith('file://') || href.startsWith('/home/') || href.startsWith('/tmp/');
           if (isFile) {
             return `<a class="markdown-link file-preview-link" href="#" data-file-path="${escapeHtml(href)}"${title}><span class="link-icon-nowrap"><span class="file-icon">📄</span>&nbsp;</span>${text}</a>`;
@@ -209,10 +247,19 @@
             return `<button type="button" class="conv-link-chip" data-conv-id="${escapeHtml(cid)}" title="클릭하여 세션 열기 또는 ID 복사">💬 ${text}</button>`;
           }
 
+          const linkKind = classifyMarkdownLinkHref(href);
+          if (linkKind === 'blocked') {
+            return `<span class="markdown-link-blocked" title="${escapeHtml(href)}">${text}</span>`;
+          }
+          // agy v1.6.1: 제목이 없으면 목적지를 title로 보여 호버에서 확인하게 한다.
+          const hoverTitle = token.title ? title : ` title="${escapeHtml(href)}"`;
+          if (linkKind === 'internal') {
+            return `<a class="markdown-link" href="${escapeHtml(href)}"${hoverTitle}>${text}</a>`;
+          }
           const wrappedText = typeof wrapTrailingLinkArrow === 'function'
             ? wrapTrailingLinkArrow(text)
             : `${text}<span class="external-link-arrow" aria-hidden="true">&nbsp;↗</span>`;
-          return `<a class="markdown-link external-web-link" href="${escapeHtml(href)}"${title} target="_blank" rel="noopener">${wrappedText}</a>`;
+          return `<a class="markdown-link external-web-link" href="${escapeHtml(href)}"${hoverTitle} target="_blank" rel="noopener">${wrappedText}</a>`;
         }
       }
     });
@@ -353,7 +400,22 @@
         const href = (angleHref || bareHref || '').replace(/\\([()\[\]])/g, '$1');
         const title = dqTitle || sqTitle || parenTitle || '';
         const cleanLabel = label.replace(/\\([\[\]])/g, '$1');
-        const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
+        const titleAttr = ` title="${escapeHtml(title || href)}"`;
+        // agy v1.6.1: 폴백 파서도 링크 스킴·루프백 검증을 marked 경로와 맞춘다.
+        const fbFileHost = href.match(/^file:\/\/([^/]*)/i);
+        if (fbFileHost && fbFileHost[1] && fbFileHost[1].toLowerCase() !== 'localhost') {
+          return `<span class="markdown-link-blocked"${titleAttr}>${escapeHtml(cleanLabel)}</span>`;
+        }
+        if (href.startsWith('file://') || href.startsWith('/home/') || href.startsWith('/tmp/')) {
+          return `<a class="markdown-link file-preview-link" href="#" data-file-path="${escapeHtml(href)}"${titleAttr}>${escapeHtml(cleanLabel)}</a>`;
+        }
+        const fbKind = classifyMarkdownLinkHref(href);
+        if (fbKind === 'blocked') {
+          return `<span class="markdown-link-blocked"${titleAttr}>${escapeHtml(cleanLabel)}</span>`;
+        }
+        if (fbKind === 'internal') {
+          return `<a class="markdown-link" href="${escapeHtml(href)}"${titleAttr}>${escapeHtml(cleanLabel)}</a>`;
+        }
         return `<a class="markdown-link" href="${escapeHtml(href)}"${titleAttr} target="_blank" rel="noopener">${escapeHtml(cleanLabel)}</a>`;
       });
     parsed = parsed.replace(/^\s*[-*]\s+(.+)$/gm, '<li>$1</li>');
@@ -877,6 +939,11 @@
     if (!contentText && Array.isArray(turn.toolCalls) && turn.toolCalls.length > 0) {
       contentText = `[도구 실행 ${turn.toolCalls.length}건]`;
     }
+    // agy v1.6.1: 텍스트 없는 첨부 전용 턴은 "(첨부 미디어)"로 표시한다.
+    if (!contentText && isUser) {
+      const atts = extractUserTurnAttachments(turn.content, turn.attachments).attachments;
+      if (atts.length > 0) contentText = '(첨부 미디어)';
+    }
 
     activeReplyTarget = {
       role: turn.role,
@@ -916,7 +983,10 @@
 
     const textContent = (turn.content || turn.text || '').trim();
     if (msgActionRewind) {
-      msgActionRewind.style.display = textContent ? 'flex' : 'none';
+      // agy v1.6.1: 첨부 전용 턴도 되돌리기(입력창 복원) 대상에 포함한다.
+      const hasAttachments = turn.role === 'user'
+        && extractUserTurnAttachments(turn.content, turn.attachments).attachments.length > 0;
+      msgActionRewind.style.display = (textContent || hasAttachments) ? 'flex' : 'none';
     }
 
     if (msgActionSpeakText) {
@@ -976,16 +1046,51 @@
         if (!turn) return;
 
         if (action === 'rewind') {
-          const text = (turn.content || turn.text || '').trim();
-          if (text) {
+          // agy v1.6.1: 텍스트와 함께 첨부 미디어도 입력창으로 복원한다.
+          const extracted = turn.role === 'user'
+            ? extractUserTurnAttachments(turn.content, turn.attachments)
+            : { cleanText: (turn.content || turn.text || ''), attachments: [] };
+          const text = (extracted.cleanText || '').trim();
+          let restored = [];
+          for (const att of (extracted.attachments || [])) {
+            try {
+              const fileName = att.name || (att.path ? att.path.split('/').pop() : '') || 'attachment';
+              const fetchUrl = att.dataUrl || att.url
+                || (att.path ? `/api/file?path=${encodeURIComponent(att.path)}&raw=1` : '');
+              if (!fetchUrl) continue;
+              if (fetchUrl.startsWith('data:')) {
+                restored.push({ name: fileName, type: att.type || '', dataUrl: fetchUrl });
+                continue;
+              }
+              const res = await fetch(fetchUrl);
+              if (!res.ok) continue;
+              const blob = await res.blob();
+              const dataUrl = await new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(reader.result);
+                reader.onerror = reject;
+                reader.readAsDataURL(blob);
+              });
+              restored.push({ name: fileName, type: att.type || blob.type || '', dataUrl });
+            } catch (e) { /* 복원 실패한 첨부는 건너뛴다 */ }
+          }
+          if (text || restored.length > 0) {
             composerInput.value = text;
             composerInput.style.height = 'auto';
             composerInput.style.height = `${Math.min(composerInput.scrollHeight, 160)}px`;
+            if (restored.length > 0) {
+              pendingAttachments = restored;
+              renderAttachmentPreviews();
+            }
             updateSendButtonState();
             composerInput.focus();
             composerInput.setSelectionRange(text.length, text.length);
             scrollToBottom(true);
-            showToast('프롬프트를 입력창에 불러왔습니다.');
+            showToast(restored.length > 0 && !text
+              ? '첨부 미디어를 입력창에 불러왔습니다.'
+              : '프롬프트를 입력창에 불러왔습니다.');
+          } else if ((extracted.attachments || []).length > 0) {
+            showToast('첨부 미디어를 불러오지 못했습니다.');
           }
         } else if (action === 'reply') {
           startReply(turn);
@@ -2971,7 +3076,7 @@
             ` : ''}
           </div>
           <div class="queued-card-body">
-            <div class="queued-text">${escapeHtml(item.text)}</div>
+            <div class="queued-text">${escapeHtml(item.text || (item.attachments && item.attachments.length > 0 ? '(첨부 미디어)' : ''))}</div>
             ${attachInfo}
           </div>
           <div class="queued-card-actions">

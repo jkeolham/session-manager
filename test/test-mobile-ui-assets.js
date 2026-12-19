@@ -295,6 +295,29 @@ function run() {
   assert(imgHtml.includes('data-url="file:///home/a/b.png"'), 'chat.js should turn local file images into links');
   assert(imgHtml.includes('<img class="chat-image" src="https://x.test/a.png"'), 'chat.js should render web images as img');
 
+  // agy v1.6.1 sync (v1.3.86)
+  assert(js.includes('classifyMarkdownLinkHref') && js.includes('markdown-link-blocked'), 'mobile.js should block dangerous-scheme/loopback markdown links');
+  assert(js.includes('(첨부 미디어)'), 'mobile.js should label media-only queued/reply/rewind turns');
+  assert(js.includes('isLoopbackHost') && js.includes('markdownUrlHost'), 'mobile.js should validate link/image hosts');
+  const serverSrc = fs.readFileSync(path.join(__dirname, '../server.mjs'), 'utf8');
+  assert(serverSrc.includes("img-src 'self' https: data: blob:"), 'server should serve img-src CSP on HTML');
+  const chatSrc = fs.readFileSync(path.join(__dirname, '../media/chat.js'), 'utf8');
+  assert(chatSrc.includes('classifyChatLinkHref') && chatSrc.includes('codeEl.textContent'), 'chat.js should validate links and copy via textContent');
+  const linkSecHtml = renderMarkdown('[ok](https://x.test/p) [js](javascript:alert(1)) [local](http://127.0.0.1:8789/) [data](data:text/html,hi) [mail](mailto:a@b.test)');
+  assert(linkSecHtml.includes('href="https://x.test/p"') && linkSecHtml.includes('title="https://x.test/p"'), 'chat.js should keep https links with hover destination title');
+  assert(!linkSecHtml.includes('href="javascript:') && linkSecHtml.includes('chat-link-blocked'), 'chat.js should block javascript: links');
+  assert(!linkSecHtml.includes('href="http://127.0.0.1:8789/"'), 'chat.js should block loopback links');
+  assert(!linkSecHtml.includes('href="data:text/html'), 'chat.js should block data: links');
+  assert(linkSecHtml.includes('href="mailto:a@b.test"'), 'chat.js should keep mailto links');
+  const httpImgHtml = renderMarkdown('![평문](http://x.test/a.png) ![보안](https://x.test/a.png) ![로컬](http://127.0.0.1:8789/a.png)');
+  assert(httpImgHtml.includes('chat-image-blocked') && !httpImgHtml.includes('src="http://x.test/a.png"'), 'chat.js should block cleartext non-loopback http images');
+  assert(httpImgHtml.includes('src="https://x.test/a.png"') && httpImgHtml.includes('src="http://127.0.0.1:8789/a.png"'), 'chat.js should keep https and loopback http images');
+  const shellHtml = renderMarkdown('경로 $HOME/bin 과 $host:8789/path 그리고 수식 $x+1$');
+  assert(shellHtml.includes('$HOME/bin') && shellHtml.includes('$host:8789/path'), 'chat.js should not treat shell vars/URLs as math');
+  assert(shellHtml.includes('inline-math') || shellHtml.includes('katex'), 'chat.js should still render real inline math');
+  const codeHtml = renderMarkdown('```js\nconst a = 1;\n\n\nconst b = 2;\n```');
+  assert(codeHtml.includes('const a = 1;\n\n\nconst b = 2;'), 'chat.js should preserve consecutive blank lines in code blocks');
+
   console.log('✅ test-mobile-ui-assets passed!');
 }
 
