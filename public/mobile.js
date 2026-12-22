@@ -139,6 +139,12 @@
   // agy v1.6.1: 마크다운 링크는 http/https(비루프백)·상대경로·mailto만 열고,
   // javascript/data 등 위험 스킴과 루프백·미지정 주소는 클릭 불가 텍스트로 둔다.
   // 보는 기기의 루프백은 N100이 아니므로 원격 화면에서 여는 것은 오작동·오인 대상이다.
+  // agy v1.6.2: 공백·비ASCII 문자가 든 마크다운 링크/이미지 목적지를
+  // 퍼센트 인코딩한다(기존 %XX는 그대로 둔다). 파일 미리보기 경로는 원본 유지.
+  function encodeMarkdownHref(href) {
+    return String(href || '').replace(/%[0-9A-Fa-f]{2}|[\s<>"`^\\{|}\u007f-\u{10FFFF}]/gu,
+      (m) => (m.startsWith('%') ? m : encodeURIComponent(m)));
+  }
   function classifyMarkdownLinkHref(href) {
     const raw = String(href || '').trim();
     if (!raw || /[\u0000-\u001f\u007f]/.test(raw) || /%(?:0[0-9a-f]|1[0-9a-f]|7f)/i.test(raw)) return 'blocked';
@@ -194,7 +200,7 @@
             return `<a class="markdown-link file-preview-link" href="#" data-file-path="${escapeHtml(href)}"><span class="link-icon-nowrap"><span class="file-icon">🖼️</span>&nbsp;</span>${escapeHtml(alt || '이미지')}</a>`;
           }
           const title = token.title ? ` title="${escapeHtml(token.title)}"` : '';
-          return `<img class="markdown-image" src="${escapeHtml(href)}" alt="${escapeHtml(alt)}"${title} loading="lazy">`;
+          return `<img class="markdown-image" src="${escapeHtml(encodeMarkdownHref(href))}" alt="${escapeHtml(alt)}"${title} loading="lazy">`;
         },
         table(token) {
           const html = defaultTable.call(this, token);
@@ -254,12 +260,12 @@
           // agy v1.6.1: 제목이 없으면 목적지를 title로 보여 호버에서 확인하게 한다.
           const hoverTitle = token.title ? title : ` title="${escapeHtml(href)}"`;
           if (linkKind === 'internal') {
-            return `<a class="markdown-link" href="${escapeHtml(href)}"${hoverTitle}>${text}</a>`;
+            return `<a class="markdown-link" href="${escapeHtml(encodeMarkdownHref(href))}"${hoverTitle}>${text}</a>`;
           }
           const wrappedText = typeof wrapTrailingLinkArrow === 'function'
             ? wrapTrailingLinkArrow(text)
             : `${text}<span class="external-link-arrow" aria-hidden="true">&nbsp;↗</span>`;
-          return `<a class="markdown-link external-web-link" href="${escapeHtml(href)}"${hoverTitle} target="_blank" rel="noopener">${wrappedText}</a>`;
+          return `<a class="markdown-link external-web-link" href="${escapeHtml(encodeMarkdownHref(href))}"${hoverTitle} target="_blank" rel="noopener">${wrappedText}</a>`;
         }
       }
     });
@@ -388,7 +394,7 @@
         const kind = classifyMarkdownImageHref(href);
         if (kind === 'blocked') return `<span class="markdown-image-blocked">${escapeHtml(label)}</span>`;
         if (kind === 'local-file') return `<a class="markdown-link file-preview-link" href="#" data-file-path="${escapeHtml(href)}">${escapeHtml(label || '이미지')}</a>`;
-        return `<img class="markdown-image" src="${escapeHtml(href)}" alt="${escapeHtml(label)}" loading="lazy">`;
+        return `<img class="markdown-image" src="${escapeHtml(encodeMarkdownHref(href))}" alt="${escapeHtml(label)}" loading="lazy">`;
       });
     parsed = parsed.replace(/~~([^~\n]+)~~/g, '<del>$1</del>');
     parsed = parsed.replace(/`([^`\n]+)`/g, (m, c) => `<code>${escapeHtml(c)}</code>`);
@@ -414,9 +420,9 @@
           return `<span class="markdown-link-blocked"${titleAttr}>${escapeHtml(cleanLabel)}</span>`;
         }
         if (fbKind === 'internal') {
-          return `<a class="markdown-link" href="${escapeHtml(href)}"${titleAttr}>${escapeHtml(cleanLabel)}</a>`;
+          return `<a class="markdown-link" href="${escapeHtml(encodeMarkdownHref(href))}"${titleAttr}>${escapeHtml(cleanLabel)}</a>`;
         }
-        return `<a class="markdown-link" href="${escapeHtml(href)}"${titleAttr} target="_blank" rel="noopener">${escapeHtml(cleanLabel)}</a>`;
+        return `<a class="markdown-link" href="${escapeHtml(encodeMarkdownHref(href))}"${titleAttr} target="_blank" rel="noopener">${escapeHtml(cleanLabel)}</a>`;
       });
     parsed = parsed.replace(/^\s*[-*]\s+(.+)$/gm, '<li>$1</li>');
     parsed = parsed.replace(/(<li>.*<\/li>)/s, '<ul>$1</ul>');

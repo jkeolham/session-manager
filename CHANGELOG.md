@@ -1,5 +1,13 @@
 # Session Manager Changelog
 
+## [v1.3.87] - 2026-12-23
+### 🔄 기준 agy 버전: v1.6.2 (UI/대시보드 관련 29건 점검·반영)
+- **다중 질문 카드 묶음 제출** (`media/chat.js`): 관련 질문을 한 카드의 섹션으로 묶어 한 번에 제출하고(mobile.js와 동일), 질문별 기타(직접 입력) 응답을 함께 전송. 이전에는 질문마다 카드가 따로 생겨 제출 시 한 건만 전송되고 나머지가 유실됐음
+- **마크다운 링크·이미지 경로 인코딩** (`public/mobile.js` marked·폴백 파서, `media/chat.js`): 공백·비ASCII 문자가 든 목적지를 퍼센트 인코딩해 깨지지 않게 하고, 기존 %XX와 로컬 파일 미리보기 원본 경로는 유지
+- **긴 선택지 줄바꿈** (`media/chat.css`): 길거나 많은 질문 선택지가 카드 밖으로 넘치지 않게 `overflow-wrap: anywhere`와 flex `min-width: 0` 적용
+- 점검·유지: 질문 카드 모바일 동기화, 마크다운·KaTeX 셸 변수/URL 오인 방지, 코드 블록 연속 빈 줄 보존과 `textContent` 복사는 기존 적용 확인
+- 미적용: `/rewind`·`/undo`·double-Esc, `/plugin` 훅 검토, 서브에이전트 모델 선택·병렬 도구 호출·대기 상태, 권한 ask/allow 우선순위와 거부 힌트, 음성 받아쓰기, MCP elicitation·로딩 동결, `/swarm`, Remote Control 헤드리스 기동·로그인·댓글·계정 선택 등 agy 내부 동작은 세션 매니저 표면이 없어 미적용
+
 ## [v1.3.86] - 2026-12-20
 ### 🔄 기준 agy 버전: v1.6.1 (UI/대시보드 관련 16건 점검·반영)
 - **마크다운 링크 보안** (`public/mobile.js` marked·폴백 파서, `media/chat.js`): http/https(비루프백)·상대경로·mailto만 열고 `javascript:`·`data:` 등 위험 스킴, 루프백·미지정 주소(`localhost`·`127.*`·`0.0.0.0`·`[::]`), 원격 호스트 `file://`는 클릭 불가 텍스트로 표시. 제목이 없으면 목적지를 title로 보여 호버에서 확인 가능

@@ -1276,6 +1276,7 @@ body.is-sidebar #composer-input {
   align-items: flex-start;
   gap: 8px;
   flex: 1;
+  min-width: 0;
 }
 
 .option-num {
@@ -1291,6 +1292,7 @@ body.is-sidebar #composer-input {
   flex-direction: column;
   gap: 4px;
   flex: 1;
+  min-width: 0;
 }
 
 .question-rec-badge {
@@ -1312,6 +1314,42 @@ body.is-sidebar #composer-input {
   line-height: 1.45;
   color: var(--text-primary, #e2e8f0);
   word-break: keep-all;
+  /* agy v1.6.2: 길거나 많은 선택지가 카드 밖으로 넘치지 않게 한다. */
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+/* agy v1.6.2: 묶인 다중 질문 섹션과 기타 직접 입력 */
+.question-sections-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.question-section .question-sub-title {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.45;
+  margin-bottom: 8px;
+  overflow-wrap: anywhere;
+}
+
+.question-multi-badge {
+  font-size: 11px;
+  font-weight: 600;
+  opacity: 0.75;
+}
+
+.question-other-input {
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 8px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+  color: inherit;
+  font-size: 13px;
 }
 
 .question-card-footer {

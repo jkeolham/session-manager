@@ -272,7 +272,7 @@ function run() {
   const { renderMarkdown } = require('../media/chat');
   const linkHtml = renderMarkdown('[a](https://x.test/p "제목") [b](<https://x.test/a b> \'t2\') [c](https://x.test/f(1))');
   assert(linkHtml.includes('href="https://x.test/p"') && linkHtml.includes('title="제목"'), 'chat.js should split CommonMark link titles from destinations');
-  assert(linkHtml.includes('href="https://x.test/a b"') && linkHtml.includes('title="t2"'), 'chat.js should handle angle-bracket destinations with titles');
+  assert(linkHtml.includes('href="https://x.test/a%20b"') && linkHtml.includes('title="t2"'), 'chat.js should handle angle-bracket destinations with titles');
   assert(linkHtml.includes('href="https://x.test/f(1)"'), 'chat.js should handle balanced parentheses in destinations');
   const tableHtml = renderMarkdown('| a | 긴설명열 |\n|---|---|\n| 1 | 설명입니다 설명입니다 |');
   assert(tableHtml.includes('<colgroup>'), 'chat.js tables should carry bucketed colgroup widths');
@@ -317,6 +317,24 @@ function run() {
   assert(shellHtml.includes('inline-math') || shellHtml.includes('katex'), 'chat.js should still render real inline math');
   const codeHtml = renderMarkdown('```js\nconst a = 1;\n\n\nconst b = 2;\n```');
   assert(codeHtml.includes('const a = 1;\n\n\nconst b = 2;'), 'chat.js should preserve consecutive blank lines in code blocks');
+
+  // agy v1.6.2 sync (v1.3.87)
+  assert(js.includes('encodeMarkdownHref'), 'mobile.js should percent-encode markdown hrefs with spaces/non-ASCII');
+  const { renderQuestionCardHtml } = require('../media/chat');
+  const qHtml = renderQuestionCardHtml({ isPending: true, questions: [
+    { question: '첫째?', options: [{ id: 'a', text: 'A' }, { id: 'b', text: 'B' }] },
+    { question: '둘째?', is_multi_select: true, options: [{ id: 'c', text: 'C' }] }
+  ] }, 7);
+  assert((qHtml.match(/class="question-card /g) || []).length === 1, 'chat.js should group related questions into one card');
+  assert((qHtml.match(/class="question-section"/g) || []).length === 2, 'chat.js grouped card should carry one section per question');
+  assert(qHtml.includes('질문 (2개)') && qHtml.includes('question-other-input'), 'chat.js grouped card should label count and offer write-in');
+  assert(chatSrc.includes("querySelectorAll('.question-section')"), 'chat.js should submit all grouped responses at once');
+  const encHtml = renderMarkdown('[문서](<https://x.test/한글 파일.pdf>) ![그림](<https://x.test/그림 1.png>) [기존](https://x.test/a%20b)');
+  assert(encHtml.includes('href="https://x.test/%ED%95%9C%EA%B8%80%20%ED%8C%8C%EC%9D%BC.pdf"'), 'chat.js should encode non-ASCII/space link destinations');
+  assert(encHtml.includes('src="https://x.test/%EA%B7%B8%EB%A6%BC%201.png"'), 'chat.js should encode non-ASCII/space image destinations');
+  assert(encHtml.includes('href="https://x.test/a%20b"') && !encHtml.includes('%2520'), 'chat.js should not double-encode existing %XX');
+  const chatCss = fs.readFileSync(path.join(__dirname, '../media/chat.css'), 'utf8');
+  assert(chatCss.includes('overflow-wrap: anywhere'), 'chat.css should not overflow long ask_question choices');
 
   console.log('✅ test-mobile-ui-assets passed!');
 }

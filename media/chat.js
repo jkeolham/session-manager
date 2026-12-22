@@ -165,7 +165,7 @@ function replaceMarkdownImages(escapedText) {
     if (/^http:\/\//i.test(decoded.trim()) && !isLoopbackChatHost(chatUrlHost(decoded))) {
       return `<span class="chat-image-blocked">${label}</span>`;
     }
-    return `<img class="chat-image" src="${href}" alt="${label}" loading="lazy" />`;
+    return `<img class="chat-image" src="${encodeChatMarkdownHref(href)}" alt="${label}" loading="lazy" />`;
   });
 }
 
@@ -187,6 +187,13 @@ function isLoopbackChatHost(host) {
   return h === 'localhost' || h.endsWith('.localhost')
     || /^127(?:\.\d{1,3}){3}$/.test(h)
     || h === '0.0.0.0' || h === '::1' || h === '::';
+}
+// agy v1.6.2: 공백·비ASCII 문자가 든 마크다운 링크/이미지 목적지를
+// 퍼센트 인코딩해 Remote Control Web UI에서도 깨지지 않게 한다.
+// 기존 %XX와 HTML 엔터티(&amp; 등)는 그대로 둔다.
+function encodeChatMarkdownHref(href) {
+  return String(href || '').replace(/%[0-9A-Fa-f]{2}|[\s<>"`^\\{|}\u007f-\u{10FFFF}]/gu,
+    (m) => (m.startsWith('%') ? m : encodeURIComponent(m)));
 }
 function classifyChatLinkHref(href) {
   const raw = String(href || '').trim();
@@ -213,10 +220,13 @@ function replaceMarkdownLinks(escapedText) {
     const cleanLabel = label.replace(/\\([\[\]])/g, '$1');
     // agy v1.6.1: 위험 스킴·루프백 링크는 클릭 불가로 두고, 목적지를 title로 보여준다.
     const titleAttr = ` title="${title || href}"`;
-    if (classifyChatLinkHref(href.replace(/&amp;/g, '&')) === 'blocked') {
+    const linkKind = classifyChatLinkHref(href.replace(/&amp;/g, '&'));
+    if (linkKind === 'blocked') {
       return `<span class="chat-link-blocked"${titleAttr}>${cleanLabel}</span>`;
     }
-    return `<a href="${href}" class="chat-link" data-url="${href}"${titleAttr}>${cleanLabel}</a>`;
+    // 로컬 파일 경로는 여는 쪽이 원본 경로를 필요로 하므로 인코딩하지 않는다.
+    const outHref = linkKind === 'file' ? href : encodeChatMarkdownHref(href);
+    return `<a href="${outHref}" class="chat-link" data-url="${outHref}"${titleAttr}>${cleanLabel}</a>`;
   });
 }
 
@@ -689,8 +699,11 @@ function groupConsecutiveTurns(turns) {
 function renderQuestionCardHtml(qData, turnIndex) {
   if (!qData || !Array.isArray(qData.questions) || qData.questions.length === 0) return '';
   const isPending = !!qData.isPending;
+  const qCount = qData.questions.length;
 
-  return qData.questions.map((q, qIdx) => {
+  // agy v1.6.2: 관련 질문은 한 카드에 묶어 한 번에 제출한다(mobile.js와 동일).
+  // 이전에는 질문마다 카드가 따로 생겨 제출 시 한 건만 전송되고 나머지가 유실됐다.
+  const sectionsHtml = qData.questions.map((q, qIdx) => {
     const isMulti = !!q.is_multi_select;
     const inputType = isMulti ? 'checkbox' : 'radio';
     const inputName = `ide_q_${turnIndex || 'latest'}_${qIdx}`;
@@ -715,17 +728,40 @@ function renderQuestionCardHtml(qData, turnIndex) {
         </label>`;
     }).join('');
 
+    const otherHtml = `
+        <label class="question-option-item other-option">
+          <input type="${inputType}" name="${inputName}" value="__OTHER__" data-opt-id="__OTHER__" ${!isPending ? 'disabled' : ''}>
+          <div class="option-content">
+            <span class="option-num">${(q.options || []).length + 1}</span>
+            <div class="option-text-wrap">
+              <span class="option-text">기타 (직접 입력)</span>
+            </div>
+          </div>
+        </label>
+        <input type="text" class="question-other-input" placeholder="답변을 직접 입력하세요..." ${!isPending ? 'disabled' : ''}>`;
+
     return `
-      <div class="question-card ${isPending ? 'pending' : 'answered'}" data-turn-index="${turnIndex || ''}" data-question-text="${escapeHtml(q.question)}" data-multi="${isMulti ? 'true' : 'false'}">
+      <div class="question-section" data-q-idx="${qIdx}" data-question-text="${escapeHtml(q.question)}" data-multi="${isMulti ? 'true' : 'false'}">
+        ${qCount > 1 ? `<div class="question-sub-title"><span class="question-sub-num">Q${qIdx + 1}.</span> <span class="question-sub-text">${escapeHtml(q.question)}</span>${isMulti ? ' <span class="question-multi-badge">복수 선택 가능</span>' : ''}</div>` : (isMulti ? '<div class="question-multi-badge">복수 선택 가능</div>' : '')}
+        <div class="question-options-list">
+          ${optionsHtml}
+          ${otherHtml}
+        </div>
+      </div>`;
+  }).join('');
+
+  const mainTitle = qCount > 1 ? `질문 (${qCount}개)` : (qData.questions[0]?.question || '질문');
+  return `
+      <div class="question-card ${isPending ? 'pending' : 'answered'}" data-turn-index="${turnIndex || ''}" data-questions-count="${qCount}">
         <div class="question-card-header">
           <div class="question-header-left">
             <span class="question-badge-icon">💬</span>
-            <span class="question-title">${escapeHtml(q.question)}</span>
+            <span class="question-title">${escapeHtml(mainTitle)}</span>
           </div>
           ${isPending ? '<span class="question-status-badge">선택 필요</span>' : '<span class="question-status-badge done">완료</span>'}
         </div>
-        <div class="question-options-list">
-          ${optionsHtml}
+        <div class="question-sections-wrap">
+          ${sectionsHtml}
         </div>
         ${isPending ? `
           <div class="question-card-footer">
@@ -736,7 +772,6 @@ function renderQuestionCardHtml(qData, turnIndex) {
           </div>
         ` : ''}
       </div>`;
-  }).join('');
 }
 
 function renderTurn(turn) {
@@ -986,21 +1021,25 @@ if (isBrowser) {
     if (submitBtn) {
       const card = submitBtn.closest('.question-card');
       if (!card) return;
-      const checkedInputs = Array.from(card.querySelectorAll('input:checked'));
-      const selectedOptionIds = checkedInputs.map(input => input.getAttribute('data-opt-id')).filter(Boolean);
-      const qText = card.getAttribute('data-question-text') || '';
       const turnIndex = Number(card.getAttribute('data-turn-index')) || null;
+      // agy v1.6.2: 묶인 질문 전체를 한 번에 제출한다.
+      const responses = Array.from(card.querySelectorAll('.question-section')).map(sec => {
+        const checkedInputs = Array.from(sec.querySelectorAll('input:checked'));
+        const otherChecked = checkedInputs.some(input => input.getAttribute('data-opt-id') === '__OTHER__');
+        const otherInput = sec.querySelector('.question-other-input');
+        return {
+          question: sec.getAttribute('data-question-text') || '',
+          selectedOptionIds: checkedInputs.map(input => input.getAttribute('data-opt-id')).filter(id => id && id !== '__OTHER__'),
+          writeInResponse: otherChecked && otherInput ? otherInput.value.trim() : '',
+          skipped: false
+        };
+      });
 
       if (window.vscode) {
         window.vscode.postMessage({
           command: 'respondQuestion',
           stepIndex: turnIndex,
-          responses: [{
-            question: qText,
-            selectedOptionIds: selectedOptionIds,
-            writeInResponse: '',
-            skipped: false
-          }],
+          responses: responses,
           cancelled: false
         });
       }
@@ -1013,19 +1052,19 @@ if (isBrowser) {
     if (skipBtn) {
       const card = skipBtn.closest('.question-card');
       if (!card) return;
-      const qText = card.getAttribute('data-question-text') || '';
       const turnIndex = Number(card.getAttribute('data-turn-index')) || null;
+      const responses = Array.from(card.querySelectorAll('.question-section')).map(sec => ({
+        question: sec.getAttribute('data-question-text') || '',
+        selectedOptionIds: [],
+        writeInResponse: '',
+        skipped: true
+      }));
 
       if (window.vscode) {
         window.vscode.postMessage({
           command: 'respondQuestion',
           stepIndex: turnIndex,
-          responses: [{
-            question: qText,
-            selectedOptionIds: [],
-            writeInResponse: '',
-            skipped: true
-          }],
+          responses: responses,
           cancelled: false
         });
       }
@@ -1132,6 +1171,7 @@ if (typeof module !== 'undefined') {
     cleanUserMessageText,
     parseMarkdownTables,
     renderMarkdown,
+    renderQuestionCardHtml,
     renderTurn,
     formatDuration,
     formatToolStep,
