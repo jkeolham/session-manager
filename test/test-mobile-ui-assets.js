@@ -336,6 +336,35 @@ function run() {
   const chatCss = fs.readFileSync(path.join(__dirname, '../media/chat.css'), 'utf8');
   assert(chatCss.includes('overflow-wrap: anywhere'), 'chat.css should not overflow long ask_question choices');
 
+  // agy v1.6.3 sync (v1.3.88)
+  assert(js.includes('latestErrorMessage') && js.includes('turn failed'), 'mobile.js should show latest error instead of generic turn failed');
+  assert(js.includes('capturePendingQuestionState') && js.includes('restorePendingQuestionState'), 'mobile.js should preserve pending question selection/write-in across re-renders');
+  assert(js.includes('modelListScrollTop') && js.includes('usageScrollTops'), 'mobile.js should keep model/usage position when quota data finishes loading');
+  assert(js.includes('dismissedSlashQuery') && js.includes('lastSlashEscapeAt'), 'mobile.js Esc should not reopen dismissed slash menu and double-Esc clears slash token');
+  assert(chatSrc.includes('capturePendingQuestionState'), 'chat.js should preserve pending question state across re-renders');
+  const { groupConsecutiveTurns } = require('../media/chat');
+  const working = groupConsecutiveTurns([
+    { role: 'user', content: '해줘', index: 1 },
+    { role: 'assistant', thinking: '생각', content: '중간 답글', index: 2 },
+    { role: 'assistant', toolCalls: [{ name: 'run_command', args: { CommandLine: 'ls' } }], index: 3 }
+  ]);
+  const workingItems = working[working.length - 1].items;
+  assert(workingItems.some(it => it.type === 'interim' && it.content === '중간 답글'), 'chat.js should keep interim reply when a tool call follows thinking+reply');
+  assert(workingItems.some(it => it.type === 'working_indicator'), 'chat.js working state should still show working indicator');
+  const thoughtOnly = groupConsecutiveTurns([
+    { role: 'user', content: '해줘', index: 1 },
+    { role: 'assistant', thinking: '짧음', content: '', index: 2, timestamp: '2026-12-24T00:00:00Z' },
+    { role: 'assistant', thinking: '짧음2', content: '답', index: 3, timestamp: '2026-12-24T00:10:00Z' }
+  ]);
+  const thoughtGroup = thoughtOnly[thoughtOnly.length - 1].items.find(it => it.type === 'thought_group');
+  assert(thoughtGroup && thoughtGroup.duration === '4s', 'chat.js Thought for total should sum thought steps only, not reply elapsed time');
+  const errTurns = groupConsecutiveTurns([
+    { role: 'user', content: '해줘', index: 1 },
+    { role: 'assistant', isError: true, content: 'turn failed', shortError: '최신 오류 메시지', index: 2 }
+  ]);
+  const errItems = errTurns[errTurns.length - 1].items;
+  assert(errItems.some(it => it.type === 'content' && it.content === '최신 오류 메시지'), 'chat.js should replace generic turn failed with latest error');
+
   console.log('✅ test-mobile-ui-assets passed!');
 }
 

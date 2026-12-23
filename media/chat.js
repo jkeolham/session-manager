@@ -603,6 +603,7 @@ function groupConsecutiveTurns(turns) {
         steps.push({
           type: 'thought',
           duration: `${sec}s`,
+          durationSec: sec,
           thinking: at.thinking
         });
       }
@@ -613,18 +614,26 @@ function groupConsecutiveTurns(turns) {
         }
       }
 
-      if (at.content && at.content.trim().length > 0) {
+      // agy v1.6.3: 오류 턴은 본문이 없어도 최신 오류 메시지를 보여주고,
+      // 일반적인 'turn failed'는 구체적인 오류로 바꾼다.
+      const rawContent = (at.content && at.content.trim().length > 0)
+        ? at.content
+        : (at.isError ? (at.errorMessage || at.shortError || '') : '');
+      const errorDetail = String(at.shortError || '').trim();
+      const turnContent = (/^turn failed\.?$/i.test(String(rawContent).trim()) && errorDetail)
+        ? errorDetail : String(rawContent || "");
+      if (turnContent && turnContent.trim().length > 0) {
         if (i === assistantTurns.length - 1) {
-          finalContent = at.content;
+          finalContent = turnContent;
         } else {
-          interimNotes.push(at.content);
+          interimNotes.push(turnContent);
         }
       }
     }
 
     let durationSec = 0;
     if (startTime && endTime) {
-      durationSec = Math.round((endTime.getTime() - startTime.getTime()) / 1000);
+      durationSec = Math.max(0, Math.round((endTime.getTime() - startTime.getTime()) / 1000));
     }
     if (durationSec <= 0) {
       const toolCount = steps.filter(s => s.type !== 'thought').length;
@@ -647,6 +656,18 @@ function groupConsecutiveTurns(turns) {
       for (const step of steps) {
         assistantResult.items.push(step);
       }
+      // agy v1.6.3: 사고+답글 뒤에 도구 호출이 이어져도 중간 답글과
+      // 대기 중 질문이 도구 그룹에 병합되며 사라지지 않게 유지한다.
+      for (const note of interimNotes) {
+        assistantResult.items.push({ type: 'interim', content: note });
+      }
+      if (questionData) {
+        assistantResult.items.push({
+          type: 'question',
+          questionData: questionData,
+          turnIndex: questionTurnIndex
+        });
+      }
       assistantResult.items.push({ type: 'working_indicator' });
     } else {
       // STATE A: Completed / Answered (답변 완료 시 - Image 3)
@@ -659,9 +680,14 @@ function groupConsecutiveTurns(turns) {
             steps: steps
           });
         } else {
+          // agy v1.6.3: Thought for 합계는 사고 단계만 합산한다.
+          // 답글/도구 단계 시간이나 0·음수 구간이 합계를 부풀리거나 줄이지 않는다.
+          const thoughtSec = steps
+            .filter(s => s.type === 'thought')
+            .reduce((sum, s) => sum + Math.max(0, s.durationSec || 0), 0);
           assistantResult.items.push({
             type: 'thought_group',
-            duration: durationFormatted,
+            duration: formatDuration(thoughtSec),
             thinking: steps.map(s => s.thinking).filter(Boolean).join('\n\n')
           });
         }
@@ -772,6 +798,43 @@ function renderQuestionCardHtml(qData, turnIndex) {
           </div>
         ` : ''}
       </div>`;
+}
+
+// agy v1.6.3: 전체 재렌더링이 진행 중 질문 카드의 선택과 직접 입력을
+// 지우지 않게 보존한다. 키에 턴·질문 문구를 넣어 프롬프트가 바뀌면
+// 낡은 상태가 새 카드로 넘어가지 않는다.
+function capturePendingQuestionState(root) {
+  const state = new Map();
+  if (!root || !root.querySelectorAll) return state;
+  root.querySelectorAll('.question-card.pending').forEach(card => {
+    const turnIndex = card.getAttribute('data-turn-index') || '';
+    card.querySelectorAll('.question-section').forEach(sec => {
+      const key = `${turnIndex}|${sec.getAttribute('data-q-idx') || ''}|${sec.getAttribute('data-question-text') || ''}`;
+      state.set(key, {
+        checked: Array.from(sec.querySelectorAll('input:checked'))
+          .map(inp => inp.getAttribute('data-opt-id') || inp.value),
+        other: sec.querySelector('.question-other-input')?.value || ''
+      });
+    });
+  });
+  return state;
+}
+
+function restorePendingQuestionState(root, state) {
+  if (!root || !root.querySelectorAll || !state || state.size === 0) return;
+  root.querySelectorAll('.question-card.pending').forEach(card => {
+    const turnIndex = card.getAttribute('data-turn-index') || '';
+    card.querySelectorAll('.question-section').forEach(sec => {
+      const key = `${turnIndex}|${sec.getAttribute('data-q-idx') || ''}|${sec.getAttribute('data-question-text') || ''}`;
+      const saved = state.get(key);
+      if (!saved) return;
+      sec.querySelectorAll('input[type="radio"], input[type="checkbox"]').forEach(inp => {
+        inp.checked = saved.checked.includes(inp.getAttribute('data-opt-id') || inp.value);
+      });
+      const other = sec.querySelector('.question-other-input');
+      if (other) other.value = saved.other;
+    });
+  });
 }
 
 function renderTurn(turn) {
@@ -1093,6 +1156,7 @@ if (isBrowser) {
     isLoadingEarlier = false;
 
     const isNearBottom = messagesContainer.scrollHeight - messagesContainer.scrollTop - messagesContainer.clientHeight < 120;
+    const pendingQuestionState = capturePendingQuestionState(messagesContainer);
     messagesContainer.innerHTML = '';
 
     if (!msg.turns || msg.turns.length === 0) {
@@ -1113,6 +1177,7 @@ if (isBrowser) {
       const el = renderTurn(t);
       if (el) messagesContainer.appendChild(el);
     }
+    restorePendingQuestionState(messagesContainer, pendingQuestionState);
 
     if (isInitial || isNearBottom) {
       scrollToBottom();
@@ -1129,6 +1194,7 @@ if (isBrowser) {
     const prevScrollHeight = messagesContainer.scrollHeight;
     const prevScrollTop = messagesContainer.scrollTop;
 
+    const pendingQuestionState = capturePendingQuestionState(messagesContainer);
     messagesContainer.innerHTML = '';
 
     if (hasEarlierTurns) {
@@ -1144,6 +1210,7 @@ if (isBrowser) {
       const el = renderTurn(t);
       if (el) messagesContainer.appendChild(el);
     }
+    restorePendingQuestionState(messagesContainer, pendingQuestionState);
 
     // Anchor-preserved seamless scroll: keep viewport completely stationary!
     const heightDiff = messagesContainer.scrollHeight - prevScrollHeight;
@@ -1172,6 +1239,8 @@ if (typeof module !== 'undefined') {
     parseMarkdownTables,
     renderMarkdown,
     renderQuestionCardHtml,
+    capturePendingQuestionState,
+    restorePendingQuestionState,
     renderTurn,
     formatDuration,
     formatToolStep,

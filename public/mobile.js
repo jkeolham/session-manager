@@ -173,6 +173,20 @@
       + (reset ? ` (초기화 예정: ${reset})` : '');
   }
 
+  // agy v1.6.3: 오류 행에는 일반적인 'turn failed' 대신 턴의 최신 오류
+  // 메시지를 보여주고, 단계/토큰 한도 사유 뒤에는 최신 오류를 덧붙인다.
+  function latestErrorMessage(turn, fallback) {
+    const primary = String(turn?.errorMessage || fallback || '').trim();
+    const detail = String(turn?.shortError || '').trim()
+      || String(turn?.fullError || '').trim().split('\n')[0].trim();
+    if (!detail || detail === primary) return primary;
+    if (!primary || /^turn failed\.?$/i.test(primary)) return detail;
+    if (/(step|token)[ -]?limit/i.test(primary) && !primary.includes(detail)) {
+      return `${primary} — ${detail}`;
+    }
+    return primary;
+  }
+
   // --- Markdown Parser with Marked.js & GFM Support (Dashboard Grade) ---
   if (typeof marked !== 'undefined' && marked.use) {
     const defaultTable = marked.Renderer.prototype.table;
@@ -1841,7 +1855,7 @@
     `;
   }
 
-  function syncQuestionOptionStates(card) {
+  function syncQuestionOptionStates(card, options = {}) {
     if (!card) return;
     const items = card.querySelectorAll('.question-option-item');
     items.forEach(item => {
@@ -1863,13 +1877,53 @@
         if (otherInp.checked) {
           otherWrap.classList.remove('hidden');
           const txt = otherWrap.querySelector('.question-other-input');
-          if (txt && document.activeElement !== txt) {
+          if (txt && options.focusOther !== false && document.activeElement !== txt) {
             txt.focus();
           }
         } else {
           otherWrap.classList.add('hidden');
         }
       }
+    });
+  }
+
+  // agy v1.6.3: 재렌더링(스트림 병합·동기화)이 진행 중 질문 카드의 선택과
+  // 직접 입력 내용을 지우지 않게 보존한다. 키에 턴·질문 문구를 넣어
+  // 프롬프트가 바뀌면 낡은 상태가 새 카드로 넘어가지 않는다.
+  function capturePendingQuestionState(root) {
+    const state = new Map();
+    if (!root || !root.querySelectorAll) return state;
+    root.querySelectorAll('.question-card.pending').forEach(card => {
+      const turnIndex = card.getAttribute('data-turn-index') || '';
+      card.querySelectorAll('.question-section').forEach(sec => {
+        const key = `${turnIndex}|${sec.getAttribute('data-q-idx') || ''}|${sec.getAttribute('data-question-text') || ''}`;
+        state.set(key, {
+          checked: Array.from(sec.querySelectorAll('input:checked'))
+            .map(inp => inp.getAttribute('data-opt-id') || inp.value),
+          other: sec.querySelector('.question-other-input')?.value || ''
+        });
+      });
+    });
+    return state;
+  }
+
+  function restorePendingQuestionState(root, state) {
+    if (!root || !root.querySelectorAll || !state || state.size === 0) return;
+    root.querySelectorAll('.question-card.pending').forEach(card => {
+      const turnIndex = card.getAttribute('data-turn-index') || '';
+      let touched = false;
+      card.querySelectorAll('.question-section').forEach(sec => {
+        const key = `${turnIndex}|${sec.getAttribute('data-q-idx') || ''}|${sec.getAttribute('data-question-text') || ''}`;
+        const saved = state.get(key);
+        if (!saved) return;
+        sec.querySelectorAll('input[type="radio"], input[type="checkbox"]').forEach(inp => {
+          inp.checked = saved.checked.includes(inp.getAttribute('data-opt-id') || inp.value);
+        });
+        const other = sec.querySelector('.question-other-input');
+        if (other) other.value = saved.other;
+        touched = true;
+      });
+      if (touched) syncQuestionOptionStates(card, { focusOther: false });
     });
   }
 
@@ -2111,7 +2165,7 @@
     }
 
     if (turn.isError) {
-      const errMsg = (turn.errorMessage || content || '요청 처리 중 오류가 발생했습니다.').trim();
+      const errMsg = latestErrorMessage(turn, content) || '요청 처리 중 오류가 발생했습니다.';
       const errCodeLabel = turn.errorCode ? `HTTP ${turn.errorCode}` : 'ERROR';
       const isQuotaOrModelErr = /429|quota|limit|switch to gemini|exhausted|model/i.test(errMsg + ' ' + (turn.shortError || ''));
       // agy v1.6.0: 리셋 시각 없는 쿼터 오류는 원시 오류 대신 안내 카드로 보여준다.
@@ -2467,12 +2521,14 @@
   }
 
   function updateAssistantTurnElement(msgEl, turn) {
+    const pendingQuestionState = capturePendingQuestionState(msgEl);
     msgEl.__turnData = turn;
     msgEl.classList.toggle('free-llm', !!turn.usedFreeLlm);
     const wasOpen = msgEl.querySelector('.work-process-block')?.open;
     const isGenerating = !turn.content || !turn.content.trim();
     const shouldOpen = (wasOpen !== false) || isGenerating;
     msgEl.innerHTML = `<div class="bubble">${buildAssistantTurnBody(turn, shouldOpen)}</div>`;
+    restorePendingQuestionState(msgEl, pendingQuestionState);
     if (shouldOpen) {
       const block = msgEl.querySelector('.work-process-block');
       if (block) block.open = true;
@@ -2541,8 +2597,10 @@
                 const prevScrollTop = chatContainer.scrollTop;
                 const wasNearBottom = isAutoScroll && ((chatContainer.scrollHeight - chatContainer.scrollTop - chatContainer.clientHeight) < 180);
 
+                const pendingQuestionState = capturePendingQuestionState(lastRenderedEl);
                 const newLastEl = createTurnElement(latestServerTurn);
                 if (newLastEl) {
+                  restorePendingQuestionState(newLastEl, pendingQuestionState);
                   chatHistory.replaceChild(newLastEl, lastRenderedEl);
                   updateUserProcessingState();
                   if (wasNearBottom) {
@@ -2556,6 +2614,7 @@
                 const prevScrollTop = chatContainer.scrollTop;
                 const wasNearBottom = isAutoScroll && ((chatContainer.scrollHeight - chatContainer.scrollTop - chatContainer.clientHeight) < 180);
 
+                const pendingQuestionState = capturePendingQuestionState(chatHistory);
                 chatHistory.innerHTML = '';
                 hasEarlierMessages = !!data.hasEarlier;
                 earliestLoadedTurnIndex = data.earliestIndex || (data.turns && data.turns[0] ? data.turns[0].index : null);
@@ -2565,6 +2624,7 @@
                   renderLoadEarlierButton(remaining);
                 }
                 grouped.forEach(t => appendTurn(t));
+                restorePendingQuestionState(chatHistory, pendingQuestionState);
 
                 if (wasNearBottom) {
                   scrollToBottom(true);
@@ -5166,6 +5226,9 @@
 
   function renderModelList() {
     if (!modelSheetList) return;
+    // agy v1.6.3: 쿼터/모델 정보가 뒤늦게 로딩·새로고침돼 목록을 다시
+    // 그려도 보고 있던 위치와 선택(selectedModelId 기준)이 밀리지 않게 한다.
+    const modelListScrollTop = modelSheetList.scrollTop;
     modelSheetList.innerHTML = '';
 
     const currentActiveBase = getModelBaseId(selectedModelId);
@@ -5224,6 +5287,7 @@
 
       modelSheetList.appendChild(itemEl);
     });
+    modelSheetList.scrollTop = modelListScrollTop;
   }
 
   let fetchServerModelsSeq = 0;
@@ -5690,6 +5754,10 @@
 
   function renderUsageContent(data, refreshError) {
     if (!usageSheetContent) return;
+    // agy v1.6.3: 사용량 새로고침이 끝나 다시 그려도 스크롤 위치 유지.
+    const usageScrollEls = [usageSheetContent,
+      usageModalSheet?.querySelector('.sheet-body, .usage-modal-body')].filter(Boolean);
+    const usageScrollTops = usageScrollEls.map(el => el.scrollTop);
     const groups = data.groups || [];
 
     if (groups.length === 0 && !refreshError) {
@@ -5776,6 +5844,7 @@
 
     const refreshBtn = document.getElementById('btn-refresh-usage');
     if (refreshBtn) refreshBtn.addEventListener('click', loadUsageData);
+    usageScrollEls.forEach((el, i) => { el.scrollTop = usageScrollTops[i]; });
   }
 
   function initUsageModal() {
@@ -6704,6 +6773,10 @@
 
   let activeSlashIndex = 0;
   let filteredSlashActions = [...SLASH_ACTIONS];
+  // agy v1.6.3: Esc로 닫은 슬래시 메뉴는 같은 쿼리에서 다시 열리지 않고,
+  // 곧바로 Esc를 한 번 더 누르면 슬래시 토큰만 지운다(double-Esc).
+  let dismissedSlashQuery = null;
+  let lastSlashEscapeAt = 0;
 
   function getSlashTriggerInfo() {
     if (!composerInput) return null;
@@ -6776,6 +6849,7 @@
     if (!slashActionMenu) return;
     slashActionMenu.classList.add('hidden');
     activeSlashIndex = 0;
+    dismissedSlashQuery = null;
   }
 
   function applySlashAction(item) {
@@ -6817,6 +6891,13 @@
     if (!trigger) {
       hideSlashMenu();
       return;
+    }
+    if (dismissedSlashQuery !== null) {
+      if (trigger.query === dismissedSlashQuery) {
+        if (slashActionMenu) slashActionMenu.classList.add('hidden');
+        return;
+      }
+      dismissedSlashQuery = null;
     }
 
     const q = trigger.query;
@@ -6877,7 +6958,24 @@
     composerInput.addEventListener('input', handleSlashInput);
 
     composerInput.addEventListener('keydown', (e) => {
-      if (slashActionMenu.classList.contains('hidden')) return;
+      if (slashActionMenu.classList.contains('hidden')) {
+        if (e.key === 'Escape' && dismissedSlashQuery !== null
+            && Date.now() - lastSlashEscapeAt < 1500) {
+          const trigger = getSlashTriggerInfo();
+          if (trigger && trigger.query === dismissedSlashQuery) {
+            e.preventDefault();
+            const before = composerInput.value.slice(0, trigger.matchStart);
+            const after = composerInput.value.slice(trigger.matchEnd);
+            composerInput.value = before + after;
+            composerInput.setSelectionRange(before.length, before.length);
+            composerInput.style.height = 'auto';
+            composerInput.style.height = `${Math.min(composerInput.scrollHeight, 160)}px`;
+            dismissedSlashQuery = null;
+            updateSendButtonState();
+          }
+        }
+        return;
+      }
 
       if (e.key === 'ArrowDown') {
         e.preventDefault();
@@ -6909,7 +7007,10 @@
 
       if (e.key === 'Escape') {
         e.preventDefault();
+        const trigger = getSlashTriggerInfo();
         hideSlashMenu();
+        dismissedSlashQuery = trigger ? trigger.query : '';
+        lastSlashEscapeAt = Date.now();
         return;
       }
     }, true);
