@@ -722,6 +722,12 @@ function groupConsecutiveTurns(turns) {
   return result;
 }
 
+// agy v1.6.4: 단일 질문·단일 선택 클릭은 즉시 제출, 복수 선택은 토글만,
+// 직접 입력(Other)과 다중 질문, 텍스트 드래그 선택은 제출하지 않는다.
+function shouldAutoSubmitQuestionClick({ questionCount, isMulti, isOther, selectionText } = {}) {
+  return questionCount === 1 && !isMulti && !isOther && !String(selectionText || '');
+}
+
 function renderQuestionCardHtml(qData, turnIndex) {
   if (!qData || !Array.isArray(qData.questions) || qData.questions.length === 0) return '';
   const isPending = !!qData.isPending;
@@ -1080,6 +1086,27 @@ if (isBrowser) {
       return;
     }
 
+    // agy v1.6.4: ask_question 단일 선택 클릭 즉시 제출 (mobile.js와 동일 규칙)
+    const optionItem = e.target.closest('.question-option-item');
+    if (optionItem) {
+      const card = optionItem.closest('.question-card.pending');
+      const input = optionItem.querySelector('input');
+      // label 클릭의 합성 input 클릭에서만 판단해 체크 상태가 확정된 뒤 제출한다.
+      if (card && input && e.target === input && !input.disabled) {
+        const section = optionItem.closest('.question-section');
+        if (shouldAutoSubmitQuestionClick({
+          questionCount: card.querySelectorAll('.question-section').length,
+          isMulti: section?.getAttribute('data-multi') === 'true' || input.type === 'checkbox',
+          isOther: input.value === '__OTHER__',
+          selectionText: String(window.getSelection?.() || '')
+        }) && !card.dataset.autoSubmitted) {
+          card.dataset.autoSubmitted = '1';
+          card.querySelector('.question-btn-submit')?.click();
+          return;
+        }
+      }
+    }
+
     const submitBtn = e.target.closest('.question-btn-submit');
     if (submitBtn) {
       const card = submitBtn.closest('.question-card');
@@ -1239,6 +1266,7 @@ if (typeof module !== 'undefined') {
     parseMarkdownTables,
     renderMarkdown,
     renderQuestionCardHtml,
+    shouldAutoSubmitQuestionClick,
     capturePendingQuestionState,
     restorePendingQuestionState,
     renderTurn,

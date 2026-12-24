@@ -167,10 +167,32 @@
   function isQuotaErrorText(msg) {
     return /429|Individual quota reached|QUOTA_EXHAUSTED|quota|rate[ _-]?limit|exhausted|usage limit|쿼터/i.test(String(msg || ''));
   }
-  function quotaGuidanceText(msg) {
+  // agy v1.6.4: 쿼터 안내에서 같은 말을 반복하지 않고(카드 제목과 본문),
+  // 원문에 안내/업그레이드 링크가 있으면 쿼리 파라미터까지 그대로 살린다.
+  function quotaInfoLink(msg) {
+    const m = String(msg || '').match(/https:\/\/[^\s<>"')\]]+/);
+    if (!m) return '';
+    return m[0].replace(/[.,;]+$/, '');
+  }
+  function quotaGuidanceText(msg, includeHeadline = true) {
     const reset = quotaResetLabel(msg);
-    return '모델 쿼터에 도달했습니다. 다른 모델을 선택하거나 쿼터 초기화를 기다려 주세요.'
+    const headline = includeHeadline ? '모델 쿼터에 도달했습니다. ' : '';
+    return headline + '다른 모델을 선택하거나 초기화를 기다려 주세요.'
       + (reset ? ` (초기화 예정: ${reset})` : '');
+  }
+  // agy v1.6.4: 바꿀 수 있는 다른 모델 계열이 없으면 '모델 변경'을 숨긴다.
+  // 모델 목록을 아직 못 받았으면(빈 목록) 기존처럼 보여준다.
+  function hasOtherSelectableModelFamily() {
+    try {
+      if (!Array.isArray(availableModels) || availableModels.length === 0) return true;
+      const bases = new Set(availableModels.filter(m => m && !m.disabled)
+        .map(m => String(m.id || '').replace(/-(low|medium|high|xhigh|max|thinking|disabled)$/i, '')));
+      return bases.size > 1;
+    } catch (e) { return true; }
+  }
+  // agy v1.6.4: /usage 긴 설명의 제어문자를 지워 줄바꿈이 깨지지 않게 한다.
+  function cleanUsageText(text) {
+    return String(text || '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '');
   }
 
   // agy v1.6.3: 오류 행에는 일반적인 'turn failed' 대신 턴의 최신 오류
@@ -2177,7 +2199,7 @@
             <span class="turn-error-title">${isQuotaErr ? '모델 쿼터 도달' : '실행 오류'}</span>
             <span class="turn-error-badge">${escapeHtml(errCodeLabel)}</span>
           </div>
-          <div class="turn-error-msg">${escapeHtml(isQuotaErr ? quotaGuidanceText(errMsg) : errMsg)}</div>
+          <div class="turn-error-msg">${escapeHtml(isQuotaErr ? quotaGuidanceText(errMsg, false) : errMsg)}${isQuotaErr && quotaInfoLink(errMsg) ? ` <a class="turn-error-link" href="${escapeHtml(quotaInfoLink(errMsg))}" target="_blank" rel="noopener noreferrer">자세히 보기</a>` : ''}</div>
           ${isQuotaErr ? `
           <details class="turn-error-details">
             <summary>원본 오류 보기</summary>
@@ -2195,7 +2217,7 @@
             <button class="error-retry-btn" type="button" data-retry-text="${escapeHtml(turn.retryText || '')}">
               <span>🔄</span><span>재실행</span>
             </button>
-            ${isQuotaOrModelErr ? `
+            ${isQuotaOrModelErr && hasOtherSelectableModelFamily() ? `
             <button class="error-switch-model-btn" type="button">
               <span>🤖</span><span>모델 변경</span>
             </button>
@@ -4380,6 +4402,20 @@
             input.dispatchEvent(new Event('change', { bubbles: true }));
           }
           syncQuestionOptionStates(card);
+          // agy v1.6.4: 단일 질문·단일 선택은 클릭 즉시 제출한다(숫자키와 동일).
+          // 복수 선택은 토글만, 직접 입력(Other)은 입력 후 제출, 다중 질문은
+          // 기본 체크 때문에 오제출되지 않게 제출 버튼으로 묶어 보낸다.
+          // 텍스트를 드래그로 선택한 경우(선택 영역 있음)는 제출하지 않는다.
+          const section = optionItem.closest('.question-section');
+          const isSingleQuestion = card.querySelectorAll('.question-section').length === 1;
+          const selectionText = (typeof window !== 'undefined' && window.getSelection)
+            ? String(window.getSelection() || '') : '';
+          if (isSingleQuestion && input.type === 'radio' && input.value !== '__OTHER__'
+              && section?.getAttribute('data-multi') !== 'true'
+              && !selectionText && !card.dataset.autoSubmitted) {
+            card.dataset.autoSubmitted = '1';
+            card.querySelector('.question-btn-submit')?.click();
+          }
         }
       }
     }
@@ -5779,13 +5815,13 @@
         <div class="usage-group-card">
           <div class="usage-group-header">
             <span class="usage-group-title">${escapeHtml(group.displayName || '모델 그룹')}</span>
-            <span class="usage-group-desc">${escapeHtml(group.description || '')}</span>
+            <span class="usage-group-desc">${escapeHtml(cleanUsageText(group.description))}</span>
           </div>
       `;
 
       const buckets = Array.isArray(group.buckets) ? group.buckets : [];
       if (buckets.length === 0 && group.description) {
-        html += `<div class="usage-bucket-desc" style="padding-top: 4px;">${escapeHtml(group.description)}</div>`;
+        html += `<div class="usage-bucket-desc" style="padding-top: 4px;">${escapeHtml(cleanUsageText(group.description))}</div>`;
       }
       buckets.forEach(bucket => {
         if (!bucket || typeof bucket !== 'object') return;
@@ -5811,7 +5847,7 @@
             <div class="usage-bar-track">
               <div class="usage-bar-fill ${levelClass}" style="width: ${percent}%;"></div>
             </div>` : ''}
-            <div class="usage-bucket-desc">${escapeHtml((bucket.description || '') + resetInfo)}</div>
+            <div class="usage-bucket-desc">${escapeHtml(cleanUsageText(bucket.description) + resetInfo)}</div>
           </div>
         `;
       });
@@ -5822,7 +5858,7 @@
     if (data.description) {
       html += `
         <div class="usage-policy-box">
-          <div class="usage-policy-text">${escapeHtml(data.description)}</div>
+          <div class="usage-policy-text">${escapeHtml(cleanUsageText(data.description))}</div>
         </div>
       `;
     }

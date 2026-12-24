@@ -365,6 +365,21 @@ function run() {
   const errItems = errTurns[errTurns.length - 1].items;
   assert(errItems.some(it => it.type === 'content' && it.content === '최신 오류 메시지'), 'chat.js should replace generic turn failed with latest error');
 
+  // agy v1.6.4 sync (v1.3.89)
+  assert(js.includes('quotaInfoLink') && js.includes('자세히 보기'), 'mobile.js should keep quota info/upgrade link with query params');
+  assert(js.includes('quotaGuidanceText(errMsg, false)'), 'mobile.js quota card should not repeat headline in body');
+  assert(js.includes('hasOtherSelectableModelFamily'), 'mobile.js should hide switch-model when no other model family is selectable');
+  assert(js.includes('cleanUsageText') && js.includes('cleanUsageText(group.description)'), 'mobile.js should strip control chars from /usage descriptions');
+  assert(js.includes('autoSubmitted') && js.includes('isSingleQuestion'), 'mobile.js single-select question click should submit immediately');
+  assert((css.match(/overflow-wrap: anywhere/g) || []).length >= 4, 'mobile.css should wrap long /usage descriptions');
+  assert(chatSrc.includes('shouldAutoSubmitQuestionClick'), 'chat.js should auto-submit single-select question clicks');
+  const { shouldAutoSubmitQuestionClick } = require('../media/chat');
+  assert(shouldAutoSubmitQuestionClick({ questionCount: 1, isMulti: false, isOther: false, selectionText: '' }) === true, 'single question single-select click submits');
+  assert(shouldAutoSubmitQuestionClick({ questionCount: 1, isMulti: true, isOther: false, selectionText: '' }) === false, 'multi-select click only toggles');
+  assert(shouldAutoSubmitQuestionClick({ questionCount: 1, isMulti: false, isOther: true, selectionText: '' }) === false, 'write-in click does not submit');
+  assert(shouldAutoSubmitQuestionClick({ questionCount: 2, isMulti: false, isOther: false, selectionText: '' }) === false, 'grouped questions submit via button');
+  assert(shouldAutoSubmitQuestionClick({ questionCount: 1, isMulti: false, isOther: false, selectionText: '드래그' }) === false, 'drag text selection does not submit');
+
   console.log('✅ test-mobile-ui-assets passed!');
 }
 

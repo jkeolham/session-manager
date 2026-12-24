@@ -1,5 +1,13 @@
 # Session Manager Changelog
 
+## [v1.3.89] - 2026-12-25
+### 🔄 기준 agy 버전: v1.6.4 (UI/대시보드 관련 26건 점검·반영)
+- **질문 카드 클릭 즉시 제출** (`public/mobile.js`, `media/chat.js`): 단일 질문·단일 선택은 선택지 클릭으로 바로 제출하고, 복수 선택은 토글만 함. 직접 입력(Other)·다중 질문(기본 체크 오제출 방지)은 제출 버튼으로 보내며, 텍스트 드래그 선택 시에는 제출하지 않음
+- **쿼터 안내 중복·링크·모델 변경 숨김** (`public/mobile.js`): 오류 카드 제목과 본문의 쿼터 문구 중복 제거, 원문의 안내/업그레이드 링크를 쿼리 파라미터까지 그대로 "자세히 보기"로 표시, 바꿀 수 있는 다른 모델 계열이 없으면 모델 변경 버튼 숨김
+- **`/usage` 긴 설명 줄바꿈** (`public/mobile.js`, `public/mobile.css`): 그룹·버킷·정책 설명의 제어문자를 제거하고 좁은 화면에서 `overflow-wrap: anywhere`로 줄바꿈해 오른쪽 잘림 방지
+- 점검·유지: 질문 카드 상태 보존·다중 질문 묶음 제출, 모델/사용량 새로고침 위치 유지, 마크다운·KaTeX 가드와 코드 블록 `textContent` 복사는 기존 적용 확인
+- 미적용: headless 세션 표시 설정·Remote Control 목록/검색 제외(세션 목록 원본에 headless 구분 표면 없음), 기본 모델 settings.json 동기화(세션 매니저 자체 모델 선택·일괄 적용 표면과 별개), `/plugin` 훅 확인 키, `/fork`·`/swarm` 상태, Vim/Kitty/붙여넣기·프롬프트 히스토리·셸 모드, diff 들여쓰기·전체화면 transcript, `/usage` alternate screen, 종료 escape 누출, MCP 인증 헤더·도구 스키마·`toolSummary`, Windows 레지스트리 등 터미널·agy 내부 항목은 세션 매니저 표면이 없어 미적용
+
 ## [v1.3.88] - 2026-12-24
 ### 🔄 기준 agy 버전: v1.6.3 (UI/대시보드 관련 10건 점검·반영)
 - **오류 카드 최신 메시지** (`public/mobile.js`, `media/chat.js`): 일반적인 `turn failed` 대신 턴의 최신 오류(`shortError` 등)를 보여주고, 단계/토큰 한도 사유 뒤에는 최신 오류를 덧붙임. 본문 없는 오류 턴도 chat.js에서 표시
